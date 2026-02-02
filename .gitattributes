@@ -1,0 +1,8 @@
+# automatically normalize line endings (to LF) for all text-based files
+* text=auto eol=lf
+
+# export-ignore rules
+.gitattributes  export-ignore
+.gitignore      export-ignore
+.clang-format   export-ignore
+CMakeLists.txt  export-ignore
