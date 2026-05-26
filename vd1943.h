@@ -85,6 +85,11 @@ typedef struct {
     vd1943_shutter_type_t type;
 }ll_img_sensor_vd1943_ctrl_shutter_mode_t;
 
+typedef struct {
+    ll_img_sensor_stream_id_t stream_id;
+    img_sensor_pixel_pattern_t pixel_pattern;
+} ll_img_sensor_vd1943_ctrl_pixel_pattern_t;
+
 typedef uint16_t ll_img_sensor_vd1943_ctrl_interpacket_delay_t;
 /**
  * @brief Construct a VD1943 driver instance ("virtual-table wiring").

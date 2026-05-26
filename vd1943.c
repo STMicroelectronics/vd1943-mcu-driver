@@ -132,7 +132,7 @@
 #define VD1943_REG_DIGITAL_GAIN_P3(ctx)          (VD1943_REG_STREAM_CTX_DYNAMIC(ctx) + UINT16_C(0x000E))
 
 /* Pixel array — : adjust to actual VD1943 values */
-#define VD1943_MAX_WIDTH  2560u
+#define VD1943_MAX_WIDTH  2564u
 #define VD1943_MAX_HEIGHT 1984u
 
 #define VD1943_VBLANK_MIN 238u /* Minimum vertical blanking in lines — adjust as needed */
@@ -179,8 +179,8 @@
 #define VD1943_ANALOG_GAIN_MAX 12u
 /* Digital gain [1.00, 32.00] coded as Fixed Point 5.8
  * register range [0x0100, 0x2000] */
-#define VD1943_DIGITAL_GAIN_MIN 0x0100u
-#define VD1943_DIGITAL_GAIN_MAX 0x2000u
+#define VD1943_DIGITAL_GAIN_MIN 0x0000u
+#define VD1943_DIGITAL_GAIN_MAX 0x1FFFu
 
 /* Number of streams per context */
 #define VD1943_CTX_ACTIVE     1u
@@ -237,6 +237,10 @@
 #define VD1943_CONFIG_RS_HDR_MONO_RAW12   0x21 // CONFIG 33 - Rolling shutter HDR MONO RAW12
 
 #define VD1943_IS_OUT_CAPABILITY_RANGE(var, capability) (((var) < (capability).min) || ((var) > (capability).max))
+
+#define VD1943_DEFAULT_LINE_LENGTH  UINT16_C(4180)
+#define VD1943_DEFAULT_FRAME_LENGTH UINT16_C(2991)
+#define VD1943_DEFAULT_CONFIG       VD1943_CONFIG_RS_RGB_RAW10
 
 typedef enum {
     VD1943_DYNAMIC_RANGE_SDR = 0,
@@ -605,6 +609,8 @@ static img_sensor_error_t vd1943_is_valid_stream(img_sensor_ctx_t *ctx, ll_img_s
 
 static img_sensor_error_t vd1943_identify(img_sensor_ctx_t *ctx);
 static img_sensor_error_t vd1943_setup_mipi(img_sensor_ctx_t *ctx);
+static img_sensor_error_t compute_pixel_pattern_22(ll_img_sensor_flip_mode_t mode, uint32_t x_start, uint32_t y_start,
+                                                   img_sensor_pixel_pattern_t *pattern);
 static img_sensor_error_t vd1943_get_stream_config(img_sensor_ctx_t *ctx, ll_img_sensor_stream_id_t stream_id,
                                                    vd1943_stream_ctx_config_t *out_config);
 static img_sensor_error_t vd1943_set_stream_config(img_sensor_ctx_t *ctx, ll_img_sensor_stream_id_t stream_id,
@@ -617,6 +623,11 @@ static img_sensor_error_t vd1943_ctrl_get_shutter_mode(img_sensor_ctx_t *ctx,
                                                        ll_img_sensor_vd1943_ctrl_shutter_mode_t *shutter_mode);
 static img_sensor_error_t vd1943_ctrl_set_shutter_mode(img_sensor_ctx_t *ctx,
                                                        ll_img_sensor_vd1943_ctrl_shutter_mode_t *shutter_mode);
+static img_sensor_error_t vd1943_ctrl_get_flip(img_sensor_ctx_t *ctx, ll_img_sensor_flip_mode_t *mode);
+static img_sensor_error_t vd1943_ctrl_set_flip(img_sensor_ctx_t *ctx, ll_img_sensor_flip_mode_t *mode);
+
+static img_sensor_error_t vd1943_ctrl_set_pixel_pattern(img_sensor_ctx_t *ctx,
+                                                        ll_img_sensor_vd1943_ctrl_pixel_pattern_t *pixel_pattern);
 
 static img_sensor_error_t
 vd1943_ctrl_get_interpacket_delay(img_sensor_ctx_t *ctx,
@@ -774,10 +785,22 @@ img_sensor_error_t vd1943_init(img_sensor_ctx_t *ctx, const img_sensor_hw_config
         }
     }
     // default stream configuration : RS, RGB, RAW10, no subsampling, SDR, no upscaling, no split exposure
-    uint32_t default_reg_val = VD1943_CONFIG_RS_RGB_RAW10;
+    uint32_t default_reg_val = VD1943_DEFAULT_CONFIG;
     for (uint8_t ctx_id = 0; ctx_id < VD1943_CTX_ACTIVE; ctx_id++) {
         ret = ctx->io.write(ctx, VD1943_REG_SENSOR_CONFIGURATION(ctx_id), (uint8_t *)&default_reg_val,
                             sizeof(default_reg_val));
+        if (ret != IMG_SENSOR_ERROR_NONE) {
+            return ret;
+        }
+    }
+
+    uint16_t default_line_length = VD1943_DEFAULT_LINE_LENGTH;
+    ret = ctx->io.write(ctx, VD1943_REG_LINE_LENGTH, (uint8_t *)&default_line_length, sizeof(default_line_length));
+
+    uint16_t default_frame_length = VD1943_DEFAULT_FRAME_LENGTH;
+    for (uint8_t ctx_id = 0; ctx_id < VD1943_CTX_ACTIVE; ctx_id++) {
+        ret = ctx->io.write(ctx, VD1943_REG_FRAME_LENGTH(ctx_id), (uint8_t *)&default_frame_length,
+                            sizeof(default_frame_length));
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
@@ -962,15 +985,26 @@ vd1943_get_stream_capabilities(img_sensor_ctx_t *ctx, ll_img_sensor_stream_id_t 
                                                          : VD1943_RS_INT_LINES_MIN;
         }
 
-        stream_capabilities->gain_analog.min = 0;
-        stream_capabilities->gain_analog.max = 12;
-        stream_capabilities->gain_digital.min = 0;
-        stream_capabilities->gain_digital.max = 0x1FFF;
+        stream_capabilities->gain_analog.min = VD1943_ANALOG_GAIN_MIN;
+        stream_capabilities->gain_analog.max = VD1943_ANALOG_GAIN_MAX;
+        stream_capabilities->gain_digital.min = VD1943_DIGITAL_GAIN_MIN;
+        stream_capabilities->gain_digital.max = VD1943_DIGITAL_GAIN_MAX;
 
         stream_capabilities->supported_binning = IMG_SENSOR_BINNING_OFF;
-        stream_capabilities->supported_subsampling = IMG_SENSOR_SUBSAMPLING_OFF | IMG_SENSOR_SUBSAMPLING_2x2 |
-                                                     IMG_SENSOR_SUBSAMPLING_4x4 | IMG_SENSOR_SUBSAMPLING_32x32;
-        stream_capabilities->supported_pixel_depth = IMG_SENSOR_PIXEL_DEPTH_8 | IMG_SENSOR_PIXEL_DEPTH_10;
+
+        if (gs) {
+            stream_capabilities->supported_subsampling = IMG_SENSOR_SUBSAMPLING_OFF | IMG_SENSOR_SUBSAMPLING_2x2 |
+                                                         IMG_SENSOR_SUBSAMPLING_4x4 | IMG_SENSOR_SUBSAMPLING_32x32;
+        } else {
+            stream_capabilities->supported_subsampling = IMG_SENSOR_SUBSAMPLING_OFF;
+        }
+
+        if (gs) {
+            stream_capabilities->supported_pixel_depth = IMG_SENSOR_PIXEL_DEPTH_8 | IMG_SENSOR_PIXEL_DEPTH_10;
+        } else {
+            stream_capabilities->supported_pixel_depth =
+                IMG_SENSOR_PIXEL_DEPTH_8 | IMG_SENSOR_PIXEL_DEPTH_10 | IMG_SENSOR_PIXEL_DEPTH_12;
+        }
         break;
 
     case LL_IMG_SENSOR_STREAM_TYPE_ISL:
@@ -1066,7 +1100,7 @@ img_sensor_error_t vd1943_stop(img_sensor_ctx_t *ctx) {
         return IMG_SENSOR_ERROR_INVALID_STATE;
     }
     ret = vd1943_system_fsm_ctrl(ctx, VD1943_REG_CMD_STREAMING, VD1943_CMD_STOP_STREAMING, true,
-                                 VD1943_SYSTEM_FSM_SW_STBY, 500);
+                                 VD1943_SYSTEM_FSM_SW_STBY, 1000);
     if (ret != IMG_SENSOR_ERROR_NONE) {
         return ret;
     }
@@ -1286,6 +1320,8 @@ img_sensor_error_t vd1943_get_pixel_pattern(img_sensor_ctx_t *ctx, ll_img_sensor
                                             img_sensor_pixel_pattern_t *pixel_pattern) {
     img_sensor_error_t ret;
     vd1943_stream_ctx_config_t config;
+    ll_img_sensor_selection_t selection;
+    ll_img_sensor_flip_mode_t flip_mode;
 
     if (!ctx || !pixel_pattern) {
         return IMG_SENSOR_ERROR_INVALID_PARAMETER;
@@ -1304,7 +1340,26 @@ img_sensor_error_t vd1943_get_pixel_pattern(img_sensor_ctx_t *ctx, ll_img_sensor
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
+        if ((config.pixel_pattern & IMG_SENSOR_PIXEL_PATTERN_22) != IMG_SENSOR_PIXEL_PATTERN_22) {
+            *pixel_pattern = config.pixel_pattern;
+            return IMG_SENSOR_ERROR_NONE;
+        }
+        ret = ctx->get_ctrl(ctx, LL_IMG_SENSOR_CTRL_FLIP, &flip_mode);
+        if (ret != IMG_SENSOR_ERROR_NONE) {
+            return ret;
+        }
+
+        ret = vd1943_get_selection(ctx, stream_id, &selection);
+        if (ret != IMG_SENSOR_ERROR_NONE) {
+            return ret;
+        }
         *pixel_pattern = config.pixel_pattern;
+        uint32_t x_start = selection.x_start;
+        uint32_t y_start = selection.y_start;
+        ret = compute_pixel_pattern_22(flip_mode, x_start, y_start, pixel_pattern);
+        if (ret != IMG_SENSOR_ERROR_NONE) {
+            return ret;
+        }
         break;
     default:
         return IMG_SENSOR_ERROR_INVALID_PARAMETER;
@@ -1317,6 +1372,7 @@ img_sensor_error_t vd1943_set_pixel_depth(img_sensor_ctx_t *ctx, ll_img_sensor_s
                                           img_sensor_pixel_depth_t pixel_depth) {
     img_sensor_error_t ret;
     vd1943_stream_ctx_config_t config;
+    ll_img_sensor_stream_capabilities_t stream_capabilities;
 
     if (!ctx) {
         return IMG_SENSOR_ERROR_INVALID_PARAMETER;
@@ -1330,6 +1386,13 @@ img_sensor_error_t vd1943_set_pixel_depth(img_sensor_ctx_t *ctx, ll_img_sensor_s
     }
     if (stream_id.type != LL_IMG_SENSOR_STREAM_TYPE_IMG) {
         return IMG_SENSOR_ERROR_INVALID_PARAMETER; // skip pixel depth on other stream type than img
+    }
+    ret = vd1943_get_stream_capabilities(ctx, stream_id, &stream_capabilities);
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    if (!(stream_capabilities.supported_pixel_depth & pixel_depth)) {
+        return IMG_SENSOR_ERROR_UNSUPPORTED_FORMAT; // pixel depth not supported by the sensor
     }
 
     ret = vd1943_get_stream_config(ctx, stream_id, &config);
@@ -1432,12 +1495,21 @@ img_sensor_error_t vd1943_set_selection(img_sensor_ctx_t *ctx, ll_img_sensor_str
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
+        if (current_config.pixel_pattern & IMG_SENSOR_PIXEL_PATTERN_22) {
+            // for 2x2 pixel pattern, ROI start coordinates must be even to maintain the correct pattern alignment after
+            // subsampling
+            if (selection_config.x_start % 4 != 0 || selection_config.y_start % 4 != 0) {
+                return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+            }
+        }
+
         current_config.subsampling = selection_config.subsampling;
         // no binning
         ret = vd1943_set_stream_config(ctx, stream_id, current_config);
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
+
         ret = ctx->io.write(ctx, VD1943_REG_ROI_x_WIDTH_OFFSET(stream_id.id), (uint8_t *)&roi_x_start_reg,
                             sizeof(roi_x_start_reg));
         if (ret != IMG_SENSOR_ERROR_NONE) {
@@ -2047,7 +2119,7 @@ img_sensor_error_t vd1943_get_ctrl(img_sensor_ctx_t *ctx, ll_img_sensor_ctrl_t c
         return vd1943_ctrl_get_fw_error(ctx, (ll_img_sensor_vd1943_ctrl_fw_error_t *)ctrl_data);
 
     case LL_IMG_SENSOR_CTRL_FLIP:
-        return IMG_SENSOR_ERROR_NOT_IMPLEMENTED;
+        return vd1943_ctrl_get_flip(ctx, (ll_img_sensor_flip_mode_t *)ctrl_data);
 
     case LL_IMG_SENSOR_CTRL_SHUTTER_MODE:
         return vd1943_ctrl_get_shutter_mode(ctx, (ll_img_sensor_vd1943_ctrl_shutter_mode_t *)ctrl_data);
@@ -2067,13 +2139,16 @@ img_sensor_error_t vd1943_set_ctrl(img_sensor_ctx_t *ctx, ll_img_sensor_ctrl_t c
 
     switch (ctrl) {
     case LL_IMG_SENSOR_CTRL_FLIP:
-        return IMG_SENSOR_ERROR_NOT_IMPLEMENTED;
+        return vd1943_ctrl_set_flip(ctx, (ll_img_sensor_flip_mode_t *)ctrl_data);
 
     case LL_IMG_SENSOR_CTRL_SHUTTER_MODE:
         return vd1943_ctrl_set_shutter_mode(ctx, (ll_img_sensor_vd1943_ctrl_shutter_mode_t *)ctrl_data);
 
     case LL_IMG_SENSOR_CTRL_INTERPACKET_DELAY:
         return vd1943_ctrl_set_interpacket_delay(ctx, (ll_img_sensor_vd1943_ctrl_interpacket_delay_t *)ctrl_data);
+
+    case LL_IMG_SENSOR_CTRL_PIXEL_PATTERN:
+        return vd1943_ctrl_set_pixel_pattern(ctx, (ll_img_sensor_vd1943_ctrl_pixel_pattern_t *)ctrl_data);
 
     default:
         return IMG_SENSOR_ERROR_UNSUPPORTED_CTRL;
@@ -2295,6 +2370,77 @@ static img_sensor_error_t vd1943_setup_mipi(img_sensor_ctx_t *ctx) {
     return IMG_SENSOR_ERROR_NONE;
 }
 
+/*
+ * Bayer 2x2 pattern table.
+ *
+ * `cells` is the row-major 2x2 layout of the CFA:
+ *     cells[0] cells[1]   <- top row
+ *     cells[2] cells[3]   <- bottom row
+ *
+ * Applying a horizontal flip is equivalent to swapping the two columns,
+ * a vertical flip swaps the two rows, and an odd crop offset shifts the
+ * origin by one pixel on the corresponding axis. All of these collapse
+ * to a simple toggle of the (x, y) parity, so the net effect on a 2x2
+ * pattern is just: new_cell[i][j] = old_cell[i ^ y_odd][j ^ x_odd].
+ */
+typedef struct {
+    img_sensor_pixel_pattern_t id;
+    uint8_t cells[4];
+} bayer_pattern_22_t;
+
+static const bayer_pattern_22_t k_bayer_patterns_22[] = {
+    { IMG_SENSOR_PIXEL_PATTERN_RGGB, { 'R', 'G', 'G', 'B' } },
+    { IMG_SENSOR_PIXEL_PATTERN_GRBG, { 'G', 'R', 'B', 'G' } },
+    { IMG_SENSOR_PIXEL_PATTERN_BGGR, { 'B', 'G', 'G', 'R' } },
+    { IMG_SENSOR_PIXEL_PATTERN_GBRG, { 'G', 'B', 'R', 'G' } },
+};
+
+static img_sensor_error_t compute_pixel_pattern_22(ll_img_sensor_flip_mode_t mode, uint32_t x_start, uint32_t y_start,
+                                                   img_sensor_pixel_pattern_t *pattern) {
+    if (!pattern || (*pattern & IMG_SENSOR_PIXEL_PATTERN_22) == 0) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+
+    /* Locate the current pattern in the table. */
+    const uint8_t *src_cells = NULL;
+    for (size_t i = 0; i < sizeof(k_bayer_patterns_22) / sizeof(k_bayer_patterns_22[0]); i++) {
+        if (k_bayer_patterns_22[i].id == *pattern) {
+            src_cells = k_bayer_patterns_22[i].cells;
+            break;
+        }
+    }
+    if (!src_cells) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+
+    /* Combine flip and crop offset into a single parity per axis. */
+    const unsigned x_odd = (((mode == LL_IMG_SENSOR_FLIP_X) || (mode == LL_IMG_SENSOR_FLIP_XY)) + x_start) & 1u;
+    const unsigned y_odd = (((mode == LL_IMG_SENSOR_FLIP_Y) || (mode == LL_IMG_SENSOR_FLIP_XY)) + y_start) & 1u;
+    if (mode != LL_IMG_SENSOR_FLIP_OFF && mode != LL_IMG_SENSOR_FLIP_X && mode != LL_IMG_SENSOR_FLIP_Y &&
+        mode != LL_IMG_SENSOR_FLIP_XY) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+
+    /* Build the shifted pattern: each cell pulled from (i ^ y_odd, j ^ x_odd). */
+    uint8_t dst_cells[4];
+    for (unsigned i = 0; i < 2; i++) {
+        for (unsigned j = 0; j < 2; j++) {
+            dst_cells[i * 2 + j] = src_cells[(i ^ y_odd) * 2 + (j ^ x_odd)];
+        }
+    }
+
+    /* Look up the resulting pattern. */
+    for (size_t i = 0; i < sizeof(k_bayer_patterns_22) / sizeof(k_bayer_patterns_22[0]); i++) {
+        if (memcmp(k_bayer_patterns_22[i].cells, dst_cells, sizeof(dst_cells)) == 0) {
+            *pattern = k_bayer_patterns_22[i].id;
+            return IMG_SENSOR_ERROR_NONE;
+        }
+    }
+
+    *pattern = IMG_SENSOR_PIXEL_PATTERN_UNKNOWN;
+    return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+}
+
 static img_sensor_error_t vd1943_get_stream_config(img_sensor_ctx_t *ctx, ll_img_sensor_stream_id_t stream_id,
                                                    vd1943_stream_ctx_config_t *out_config) {
     ll_img_sensor_vd1943_ctx_t *vd1943_ctx;
@@ -2367,10 +2513,11 @@ static img_sensor_error_t vd1943_set_stream_config(img_sensor_ctx_t *ctx, ll_img
 
     for (uint32_t i = 0; i < stream_lut_size; i++) {
         const vd1943_stream_ctx_config_t *lut_cfg = &stream_lut_entry[i].config;
+
+        // dont test lut_cfg->upscaling == config.upscaling :
         if (lut_cfg->shutter_type == config.shutter_type && lut_cfg->pixel_depth == config.pixel_depth &&
             lut_cfg->pixel_pattern == config.pixel_pattern && lut_cfg->subsampling == config.subsampling &&
-            lut_cfg->dynamic_range == config.dynamic_range && lut_cfg->upscaling == config.upscaling &&
-            lut_cfg->split_exposure == config.split_exposure) {
+            lut_cfg->dynamic_range == config.dynamic_range && lut_cfg->split_exposure == config.split_exposure) {
 
             uint32_t sensor_config_reg = stream_lut_entry[i].reg_value;
             ret = ctx->io.write(ctx, VD1943_REG_SENSOR_CONFIGURATION(stream_id.id), (uint8_t *)&sensor_config_reg,
@@ -2453,6 +2600,96 @@ vd1943_ctrl_set_interpacket_delay(img_sensor_ctx_t *ctx,
         return IMG_SENSOR_ERROR_INVALID_PARAMETER;
     }
     ret = ctx->io.write(ctx, VD1943_REG_OIF_INTERPACKET_DELAY, (uint8_t *)interpacket_delay, sizeof(uint16_t));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    return ret;
+}
+
+static img_sensor_error_t vd1943_ctrl_get_flip(img_sensor_ctx_t *ctx, ll_img_sensor_flip_mode_t *mode) {
+    img_sensor_error_t ret = IMG_SENSOR_ERROR_NONE;
+    uint8_t flip_reg;
+
+    if (!ctx || !mode) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    // Get the flip mode from the camera hardware
+    ret = ctx->io.read(ctx, VD1943_REG_ORIENTATION, &flip_reg, sizeof(flip_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    switch (flip_reg) {
+    case 0: // No flip
+        *mode = LL_IMG_SENSOR_FLIP_OFF;
+        break;
+    case 1: // flip
+        *mode = LL_IMG_SENSOR_FLIP_X;
+        break;
+    case 2:
+        *mode = LL_IMG_SENSOR_FLIP_Y;
+        break;
+    case 3:
+        *mode = LL_IMG_SENSOR_FLIP_XY;
+        break;
+    default:
+        return IMG_SENSOR_ERROR_UNSUPPORTED_MODE; // Unsupported flip mode
+    }
+    return ret;
+}
+
+static img_sensor_error_t vd1943_ctrl_set_flip(img_sensor_ctx_t *ctx, ll_img_sensor_flip_mode_t *mode) {
+    img_sensor_error_t ret = IMG_SENSOR_ERROR_NONE;
+    uint8_t flip_reg;
+
+    if (!ctx || !mode) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    if (!(ctx->state & LL_IMG_SENSOR_STATE_READY)) {
+        return IMG_SENSOR_ERROR_INVALID_STATE; // Must be in ready state to set flip
+    }
+    if (ctx->state & LL_IMG_SENSOR_STATE_STREAM) {
+        return IMG_SENSOR_ERROR_INVALID_STATE; // Already streaming
+    }
+
+    switch (*mode) {
+    case LL_IMG_SENSOR_FLIP_OFF:
+        flip_reg = 0; // No flip
+        break;
+    case LL_IMG_SENSOR_FLIP_X:
+        flip_reg = 1; // flip
+        break;
+    case LL_IMG_SENSOR_FLIP_Y:
+        flip_reg = 2;
+        break;
+    case LL_IMG_SENSOR_FLIP_XY:
+        flip_reg = 3;
+        break;
+    default:
+        return IMG_SENSOR_ERROR_UNSUPPORTED_MODE; // Unsupported flip mode
+    }
+    // Write the flip mode to the camera hardware
+    ret = ctx->io.write(ctx, VD1943_REG_ORIENTATION, &flip_reg, sizeof(flip_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    return ret;
+}
+
+static img_sensor_error_t vd1943_ctrl_set_pixel_pattern(img_sensor_ctx_t *ctx,
+                                                        ll_img_sensor_vd1943_ctrl_pixel_pattern_t *pixel_pattern) {
+
+    img_sensor_error_t ret = IMG_SENSOR_ERROR_NONE;
+    vd1943_stream_ctx_config_t stream_config;
+    if (!ctx || !pixel_pattern) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    ret = vd1943_get_stream_config(ctx, pixel_pattern->stream_id, &stream_config);
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    // Set the pixel pattern in the stream configuration
+    stream_config.pixel_pattern = pixel_pattern->pixel_pattern;
+    ret = vd1943_set_stream_config(ctx, pixel_pattern->stream_id, stream_config);
     if (ret != IMG_SENSOR_ERROR_NONE) {
         return ret;
     }
