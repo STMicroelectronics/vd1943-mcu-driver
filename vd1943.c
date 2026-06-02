@@ -140,22 +140,39 @@
 /* ---------------------------------------------------------------------------
  * Line length / frame length / exposure margins
  *
- * The LINE_LENGTH register is exposed by the API in "normalized" units, i.e.
- * the value that yields the line time given by the sensor user manual
- * (line_time_us = LINE_LENGTH / (PIXEL_CLK_MHZ * 4)) regardless of shutter
- * mode. In Global Shutter, the sensor reads two ADC rows in parallel so the
- * register must hold twice the normalized value to get the same line time.
+ * LINE_LENGTH convention
+ * ----------------------
+ * set_line_length() / get_line_length() are pass-through: they expose the
+ * raw LINE_LENGTH register value, i.e. the number of VT pixel-clock ticks
+ * per line. No mode-dependent scaling is applied.
  *
- *   reg = norm                in Rolling Shutter
- *   reg = 2 * norm             in Global Shutter
+ * The line time is therefore:
+ *     line_time = LINE_LENGTH / vt_pixel_clock
  *
- * Bounds [3372 .. 5060] are taken from the sensor user manual (min line time
- * 8.992 us, max recommended line time 13.5 us at PIXEL_CLK = 93.75 MHz).
- * LINE_LENGTH must be a multiple of 4.
+ * In Rolling Shutter the sensor reads one ADC row at a time so
+ *     vt_pixel_clock_RS = 4 * pixel_clock_hz
+ * In Global Shutter two ADC rows are read in parallel so the effective VT
+ * pixel clock is doubled:
+ *     vt_pixel_clock_GS = 8 * pixel_clock_hz
+ *
+ * Consequence: for a given physical line time the GS register value is
+ * twice the RS one. The conversion helpers (vd1943_us_to_lines /
+ * vd1943_lines_to_us) absorb this 2x factor internally by scaling the VT
+ * pixel rate, so callers can simply forward the raw LINE_LENGTH read from
+ * the sensor.
+ *
+ * Bounds below are the RS register bounds derived from the sensor user manual
+ * (min line time 8.992 us, max recommended line time 13.5 us at
+ * PIXEL_CLK = 93.75 MHz). In GS the same physical line times require
+ * doubled register values; get_stream_capabilities() scales the bounds
+ * accordingly. LINE_LENGTH must be a multiple of 4.
  * ------------------------------------------------------------------------ */
-#define VD1943_LINE_LENGTH_MIN_NORM 3372u
-#define VD1943_LINE_LENGTH_MAX_NORM 5060u
-#define VD1943_LINE_LENGTH_STEP     4u
+/* LINE_LENGTH register bounds are universal:
+ * the formula t_line = LINE_LENGTH / (PIXEL_CLK_MHz * 4) is mode-agnostic,
+ * so the same raw register range applies in both RS and GS. */
+#define VD1943_LINE_LENGTH_MIN  UINT32_C(3372)
+#define VD1943_LINE_LENGTH_MAX  UINT32_C(5060)
+#define VD1943_LINE_LENGTH_STEP UINT32_C(4)
 
 /* MIPI LP-HS-LP transition overhead added to every line on the MIPI link
  * (MIPI_LP_HS_LP_US = 0.25 us). Expressed in nanoseconds
@@ -165,6 +182,20 @@
 /* Default OIF inter-packet delay in bytes per packet (also the
  * value programmed by the FW patch). */
 #define VD1943_OIF_INTERPACKET_DELAY_DEFAULT 20u
+
+/* GS readout FIFO depth: the sensor exposes 2 ADC rows in
+ * parallel during a GS readout, but a 400-line buffer absorbs the burst so
+ * that the MIPI link only has to drain 2*H rows over (H + FIFO) line-slots.
+ * The effective GS stretch factor on the VT pixel rate is therefore
+ *   gs_factor = 2 * H / (H + FIFO)  in ]1, 2]
+ * instead of the brute-force x2 used by the datasheet step 2. */
+#define VD1943_FIFO_LINE_NB_MAX 400u
+
+/* Universal minimum line time at register level:
+ *   t_line_min = LINE_LENGTH_MIN / (PIXEL_CLK_MHz * 4) = 8.992 us
+ * Expressed in nanoseconds to allow recomputing the floor for an arbitrary
+ * pixel clock without floating point. */
+#define VD1943_LINE_TIME_MIN_NS 8992u
 
 /* Frame length / integration time margins */
 #define VD1943_GS_INT_LINES_MIN     4u  /* GS: min integration time = 4 lines */
@@ -183,7 +214,7 @@
 #define VD1943_DIGITAL_GAIN_MAX 0x1FFFu
 
 /* Number of streams per context */
-#define VD1943_CTX_ACTIVE     1u
+#define VD1943_CTX_ACTIVE     2u
 #define VD1943_STREAMS_BY_CTX 3u /* IMG + ISL + HISTOGRAM — extend if more streams needed */
 #if LL_IMG_MAX_STREAMS < (VD1943_CTX_ACTIVE * VD1943_STREAMS_BY_CTX)
 #error "Please update LL_IMG_MAX_STREAMS to support VD1943_CTX_ACTIVE * VD1943_STREAMS_BY_CTX"
@@ -806,6 +837,32 @@ img_sensor_error_t vd1943_init(img_sensor_ctx_t *ctx, const img_sensor_hw_config
         }
     }
 
+    uint8_t reg = 0x01;
+    ret = ctx->io.write(ctx, 0x78d, &reg, sizeof(reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    reg = 0x04;
+    ret = ctx->io.write(ctx, 0x78e, &reg, sizeof(reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    reg = 0xff;
+    ret = ctx->io.write(ctx, 0x78f, &reg, sizeof(reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    reg = 0x3f;
+    ret = ctx->io.write(ctx, 0x786, &reg, sizeof(reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    reg = 0x7f;
+    ret = ctx->io.write(ctx, 0x787, &reg, sizeof(reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+
     ctx->state |= LL_IMG_SENSOR_STATE_READY;
     return IMG_SENSOR_ERROR_NONE;
 }
@@ -864,10 +921,7 @@ vd1943_get_stream_capabilities(img_sensor_ctx_t *ctx, ll_img_sensor_stream_id_t 
     vd1943_stream_ctx_config_t stream_config;
     ll_img_sensor_vd1943_ctrl_interpacket_delay_t interpacket_delay;
     img_sensor_pixel_depth_t pixel_depth;
-    float vt_pixel_rate;
-    float vt_bit_rate;
     bool gs;
-    bool hdr;
 
     if (!ctx || !stream_capabilities) {
         return IMG_SENSOR_ERROR_INVALID_PARAMETER;
@@ -908,7 +962,6 @@ vd1943_get_stream_capabilities(img_sensor_ctx_t *ctx, ll_img_sensor_stream_id_t 
         }
 
         gs = (stream_config.shutter_type == VD1943_GLOBAL_SHUTTER);
-        // hdr = (stream_config.dynamic_range == VD1943_DYNAMIC_RANGE_HDR);
 
         stream_capabilities->frame_width.min = 4;
         stream_capabilities->frame_width.max = VD1943_MAX_WIDTH;
@@ -920,38 +973,96 @@ vd1943_get_stream_capabilities(img_sensor_ctx_t *ctx, ll_img_sensor_stream_id_t 
 
         active_height = (selection.y_end - selection.y_start + 1U) / binning_subsampling_factor;
 
-        if (ctx->hw_config.ext_clock < 27000000U) {
-            vt_pixel_rate = ctx->hw_config.ext_clock * (1500 / (ctx->hw_config.ext_clock * 1E-6)) /
-                            16; // max pixel clock in VT mode (GS or RS)
-        } else {
-            vt_pixel_rate = (ctx->hw_config.ext_clock * (3000 / (ctx->hw_config.ext_clock * 1E-6)) / 32) *
-                            4; // max pixel clock in VT mode (GS or RS)
-        }
+        /* --------------------------------------------------------------
+         * LINE_LENGTH bounds (raw register units = VT pixel-clock ticks).
+         *
+         * Mirrors compute_min_line_length_mipi_aware() in
+         * python/debug_pixel_timing.ipynb. The final minimum is the max of
+         * three constraints, then rounded up to LINE_LENGTH_STEP:
+         *
+         *   ll_min = ceil_step( max(ll_ds_min, ll_min_time, ll_min_mipi) )
+         *
+         * (1) ll_ds_min / ll_ds_max:
+         *     Datasheet floor/ceiling. These are
+         *     UNIVERSAL at register level because t_line = LL/(PIX_CLK*4) is
+         *     mode-agnostic. No GS doubling on the raw register bounds.
+         *
+         * (2) ll_min_time:
+         *     Universal LINE_TIME_MIN floor (8.992 us) recomputed from the
+         *     actual pixel clock to stay correct on non-nominal EXTCLK:
+         *       ll_min_time = ceil(LINE_TIME_MIN_NS * PIXEL_CLK_HZ * 4 / 1e9)
+         *
+         * (3) ll_min_mipi:
+         *     When the MIPI link cannot drain pixels as fast as the VT
+         *     pipeline produces them, LINE_LENGTH must be stretched so the
+         *     line slot is long enough to transmit the line payload + the
+         *     LP-HS-LP transition overhead + the inter-packet delay:
+         *
+         *       ll_min_mipi = ceil( (lp_hs_lp_px + width + ipd_px)
+         *                            * vt_pixel_rate / mipi_pixel_rate )
+         *
+         *     with all terms expressed in pixels:
+         *       lp_hs_lp_px = mipi_pixel_rate * 250 ns          (LP-HS-LP)
+         *       ipd_px      = ipd_bytes * 8 * lanes / bpp       (datasheet)
+         *
+         *     and the pixel rates being:
+         *       vt_pixel_rate   = PIXEL_CLK * 4 * gs_factor
+         *       mipi_pixel_rate = total_mipi_bandwidth / bpp
+         *
+         *     GS FIFO model: the 2 parallel ADC rows produce
+         *     2*H rows during a frame, but the 400-line readout FIFO lets
+         *     the MIPI drain them over (H + FIFO) line-slots, so the GS
+         *     stretch factor on vt_pixel_rate is
+         *         gs_factor = 2 * H / (H + FIFO_LINE_NB_MAX)
+         *     instead of the worst-case x2; in RS, gs_factor = 1.
+         *
+         *     mipi.bitrate is the aggregated bandwidth across all lanes.
+         * -------------------------------------------------------------- */
+        ll_img_sensor_vd1943_ctx_t *vd1943_ctx = (ll_img_sensor_vd1943_ctx_t *)ctx->private_data;
+        uint32_t bpp = (uint32_t)PIXEL_DEPTH_TO_BPP(pixel_depth);
+        uint32_t pixel_clk_hz = vd1943_ctx->pixel_clock_hz;
+        uint32_t width = (uint32_t)(selection.x_end - selection.x_start + 1U);
+
+        /* (a) Effective VT pixel rate, including the GS FIFO model.
+         *     RS : vt_pixel_rate = PIXEL_CLK * 4
+         *     GS : vt_pixel_rate = PIXEL_CLK * 8 * H / (H + FIFO_LINE_NB_MAX) */
+        uint64_t vt_pixel_rate;
         if (gs) {
-            vt_pixel_rate *= 2; // GS has effectively double the pixel rate of RS for the same MIPI bitrate
+            uint64_t denom = (uint64_t)active_height + (uint64_t)VD1943_FIFO_LINE_NB_MAX;
+            vt_pixel_rate = ((uint64_t)pixel_clk_hz * 8ULL * (uint64_t)active_height) / denom;
+        } else {
+            vt_pixel_rate = (uint64_t)pixel_clk_hz * 4ULL;
         }
 
-        vt_bit_rate = vt_pixel_rate * PIXEL_DEPTH_TO_BPP(pixel_depth);
-        float mipi_overhead_bits =
-            0.0000025 * (ctx->hw_config.mipi.bitrate /
-                         ctx->hw_config.mipi.lane_count); // 25us MIPI CSI-2 overhead per frame, converted to bits per
-                                                          // lane based on current MIPI bitrate and lane count
-        uint32_t mipi_packet_bit_size =
-            mipi_overhead_bits + ((uint32_t)(selection.x_end - selection.x_start + 1U) * pixel_depth) +
-            interpacket_delay * 8 * ctx->hw_config.mipi.lane_count /
-                PIXEL_DEPTH_TO_BPP(
-                    pixel_depth); // total bits per line including pixel data, interpacket delay and MIPI overhead
+        /* (b) MIPI pixel rate (total bandwidth across lanes, divided by bpp). */
+        uint64_t mipi_bw_bps = (uint64_t)ctx->hw_config.mipi.bitrate;
+        uint64_t mipi_pixel_rate = (bpp != 0U) ? (mipi_bw_bps / bpp) : 0ULL;
 
-        uint32_t line_length_limit =
-            mipi_packet_bit_size *
-            (ctx->hw_config.mipi.bitrate /
-             vt_bit_rate); // maximum line length in pixels based on VT pixel rate and MIPI packet size
+        /* (c) MIPI-bottleneck stretch: only applies when MIPI is slower than VT. */
+        uint32_t line_length_min_mipi = 0U;
+        if ((mipi_pixel_rate != 0ULL) && (mipi_pixel_rate < vt_pixel_rate)) {
+            uint64_t lp_hs_lp_px = (mipi_pixel_rate * (uint64_t)VD1943_MIPI_LP_HS_LP_NS) / 1000000000ULL;
+            uint32_t ipd_px =
+                ((uint32_t)interpacket_delay * 8U * (uint32_t)ctx->hw_config.mipi.lane_count) / (bpp != 0U ? bpp : 1U);
+            uint64_t virtual_ll = lp_hs_lp_px + (uint64_t)width + (uint64_t)ipd_px;
+            /* ceil(virtual_ll * vt_pixel_rate / mipi_pixel_rate) */
+            line_length_min_mipi = (uint32_t)((virtual_ll * vt_pixel_rate + mipi_pixel_rate - 1ULL) / mipi_pixel_rate);
+        }
 
-        /* Line length bounds are reported in normalized (RS-equivalent) units.
-         * vd1943_set_line_length() applies the GS x2 ratio at the register
-         * boundary. */
-        stream_capabilities->line_length.min = VD1943_LINE_LENGTH_MIN_NORM;
-        stream_capabilities->line_length.max = VD1943_LINE_LENGTH_MAX_NORM;
+        /* (d) Universal time floor recomputed from the actual pixel clock. */
+        uint64_t ll_time_num = (uint64_t)pixel_clk_hz * 4ULL * (uint64_t)VD1943_LINE_TIME_MIN_NS;
+        uint32_t line_length_min_time = (uint32_t)((ll_time_num + 999999999ULL) / 1000000000ULL);
+
+        /* (e) Datasheet register bounds, universal RS/GS. */
+        uint32_t ll_ds_min = VD1943_LINE_LENGTH_MIN;
+        uint32_t ll_ds_max = VD1943_LINE_LENGTH_MAX;
+
+        /* (f) Combine the three floors and align up to LINE_LENGTH_STEP. */
+        uint32_t ll_min = MAX(ll_ds_min, MAX(line_length_min_time, line_length_min_mipi));
+        ll_min = ((ll_min + (VD1943_LINE_LENGTH_STEP - 1U)) / VD1943_LINE_LENGTH_STEP) * VD1943_LINE_LENGTH_STEP;
+
+        stream_capabilities->line_length.min = ll_min;
+        stream_capabilities->line_length.max = ll_ds_max;
 
         /* Frame length min: must accommodate active height + per-mode vblank
          * margin. RS HDR has the tightest constraint (
@@ -973,11 +1084,6 @@ vd1943_get_stream_capabilities(img_sensor_ctx_t *ctx, ll_img_sensor_stream_id_t 
             stream_capabilities->exposure_time.min = VD1943_GS_INT_LINES_MIN;
             stream_capabilities->exposure_time.max =
                 (frame_length > VD1943_GS_INT_MARGIN) ? (frame_length - VD1943_GS_INT_MARGIN) : VD1943_GS_INT_LINES_MIN;
-        } else if (hdr) {
-            stream_capabilities->exposure_time.min = VD1943_RS_INT_LINES_MIN;
-            stream_capabilities->exposure_time.max = (frame_length > VD1943_RS_HDR_INT_MARGIN)
-                                                         ? (frame_length - VD1943_RS_HDR_INT_MARGIN)
-                                                         : VD1943_RS_INT_LINES_MIN;
         } else {
             stream_capabilities->exposure_time.min = VD1943_RS_INT_LINES_MIN;
             stream_capabilities->exposure_time.max = (frame_length > VD1943_RS_SDR_INT_MARGIN)
@@ -1157,7 +1263,7 @@ img_sensor_error_t vd1943_set_stream_ctrl(img_sensor_ctx_t *ctx, ll_img_sensor_s
         bool enable;
     } vect_config[16] = { 0 };
     for (uint8_t i = 0; i < 16; i++) {
-        vect_config[i].ctx_id = ((context_switch_sequences_vector_reg[0] & (2u << i * 2)) >> (i * 2)) & 0x3;
+        vect_config[i].ctx_id = ((context_switch_sequences_vector_reg[0] & (3u << i * 2)) >> (i * 2)) & 0x3;
         if (i <= context_switch_loop_element_reg) {
             vect_config[i].enable = true;
         } else {
@@ -1166,16 +1272,28 @@ img_sensor_error_t vd1943_set_stream_ctrl(img_sensor_ctx_t *ctx, ll_img_sensor_s
     }
 
     vect_config[stream_id.id].enable = config.enable;
+    vect_config[stream_id.id].ctx_id = stream_id.id; // for simplicity, map stream of a given context to its own
+                                                     // context, but could be adapted to allow more complex mapping
     for (uint8_t i = 0; i < 16; i++) {
-        context_switch_sequences_vector_reg[0] =
-            (context_switch_sequences_vector_reg[0] & ~(2u << i * 2)) | (vect_config[i].ctx_id << (i * 2));
+        if (vect_config[i].enable) {
+            // if the stream is enabled, set the corresponding context in the sequence vector register, otherwise clear
+            // it
+            context_switch_sequences_vector_reg[0] =
+                (context_switch_sequences_vector_reg[0] & ~(3u << i * 2)) | (vect_config[i].ctx_id << (i * 2));
+        }
     }
+
     context_switch_loop_element_reg = 0;
     for (uint8_t i = 0; i < 16; i++) {
         if (vect_config[i].enable) {
             context_switch_loop_element_reg++;
         }
     }
+    // make sure there is at least one context actif
+    if (context_switch_loop_element_reg == 0) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+
     context_switch_loop_element_reg--; // loop element is the number of active context -1, so if 2 context are active,
                                        // loop element is 1
     // write back the updated configuration
@@ -1266,8 +1384,8 @@ img_sensor_error_t vd1943_get_stream_ctrl(img_sensor_ctx_t *ctx, ll_img_sensor_s
     }
 
     config->enable = false;
-    for (uint8_t i = 0; i < 16; i++) {
-        uint8_t ctx = ((context_switch_sequences_vector_reg[0] & (2u << i * 2)) >> (i * 2)) & 0x3;
+    for (uint8_t i = 0; i < context_switch_loop_element_reg + 1; i++) {
+        uint8_t ctx = ((context_switch_sequences_vector_reg[0] & (3u << i * 2)) >> (i * 2));
         if (ctx == stream_id.id) {
             config->enable = true;
             break;
@@ -1445,10 +1563,10 @@ img_sensor_error_t vd1943_set_selection(img_sensor_ctx_t *ctx, ll_img_sensor_str
 
     ll_img_sensor_stream_capabilities_t stream_capabilities;
     vd1943_stream_ctx_config_t current_config;
-    uint16_t roi_x_start_reg = 0;
-    uint16_t roi_y_start_reg = 0;
-    uint16_t roi_x_end_reg = 0;
-    uint16_t roi_y_end_reg = 0;
+    uint16_t roi_x_offset_reg = 0;
+    uint16_t roi_y_offset_reg = 0;
+    uint16_t roi_x_length_reg = 0;
+    uint16_t roi_y_length_reg = 0;
 
     if (!ctx) {
         return IMG_SENSOR_ERROR_INVALID_PARAMETER;
@@ -1484,10 +1602,10 @@ img_sensor_error_t vd1943_set_selection(img_sensor_ctx_t *ctx, ll_img_sensor_str
         return IMG_SENSOR_ERROR_INVALID_PARAMETER; // ROI coordinates out of sensor capability range
     }
 
-    roi_x_start_reg = (uint16_t)selection_config.x_start;
-    roi_y_start_reg = (uint16_t)selection_config.y_start;
-    roi_x_end_reg = (uint16_t)selection_config.x_end - selection_config.x_start + 1; // convert to width
-    roi_y_end_reg = (uint16_t)selection_config.y_end - selection_config.y_start + 1; // convert to height
+    roi_x_offset_reg = (uint16_t)selection_config.x_start;
+    roi_y_offset_reg = (uint16_t)selection_config.y_start;
+    roi_x_length_reg = (uint16_t)(selection_config.x_end - selection_config.x_start + 1U);
+    roi_y_length_reg = (uint16_t)(selection_config.y_end - selection_config.y_start + 1U);
     switch (stream_id.type) {
     case LL_IMG_SENSOR_STREAM_TYPE_IMG:
         // set config for new subsampling
@@ -1510,45 +1628,45 @@ img_sensor_error_t vd1943_set_selection(img_sensor_ctx_t *ctx, ll_img_sensor_str
             return ret;
         }
 
-        ret = ctx->io.write(ctx, VD1943_REG_ROI_x_WIDTH_OFFSET(stream_id.id), (uint8_t *)&roi_x_start_reg,
-                            sizeof(roi_x_start_reg));
+        ret = ctx->io.write(ctx, VD1943_REG_ROI_x_WIDTH_OFFSET(stream_id.id), (uint8_t *)&roi_x_offset_reg,
+                            sizeof(roi_x_offset_reg));
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
-        ret = ctx->io.write(ctx, VD1943_REG_ROI_x_HEIGHT_OFFSET(stream_id.id), (uint8_t *)&roi_y_start_reg,
-                            sizeof(roi_y_start_reg));
+        ret = ctx->io.write(ctx, VD1943_REG_ROI_x_HEIGHT_OFFSET(stream_id.id), (uint8_t *)&roi_y_offset_reg,
+                            sizeof(roi_y_offset_reg));
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
-        ret =
-            ctx->io.write(ctx, VD1943_REG_ROI_x_WIDTH(stream_id.id), (uint8_t *)&roi_x_end_reg, sizeof(roi_x_end_reg));
+        ret = ctx->io.write(ctx, VD1943_REG_ROI_x_WIDTH(stream_id.id), (uint8_t *)&roi_x_length_reg,
+                            sizeof(roi_x_length_reg));
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
-        ret =
-            ctx->io.write(ctx, VD1943_REG_ROI_x_HEIGHT(stream_id.id), (uint8_t *)&roi_y_end_reg, sizeof(roi_y_end_reg));
+        ret = ctx->io.write(ctx, VD1943_REG_ROI_x_HEIGHT(stream_id.id), (uint8_t *)&roi_y_length_reg,
+                            sizeof(roi_y_length_reg));
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
         break;
     case LL_IMG_SENSOR_STREAM_TYPE_HISTOGRAM:
-        ret = ctx->io.write(ctx, VD1943_REG_STAT_ROI_WIDTH_OFFSET(stream_id.id), (uint8_t *)&roi_x_start_reg,
-                            sizeof(roi_x_start_reg));
+        ret = ctx->io.write(ctx, VD1943_REG_STAT_ROI_WIDTH_OFFSET(stream_id.id), (uint8_t *)&roi_x_offset_reg,
+                            sizeof(roi_x_offset_reg));
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
-        ret = ctx->io.write(ctx, VD1943_REG_STAT_ROI_HEIGHT_OFFSET(stream_id.id), (uint8_t *)&roi_y_start_reg,
-                            sizeof(roi_y_start_reg));
+        ret = ctx->io.write(ctx, VD1943_REG_STAT_ROI_HEIGHT_OFFSET(stream_id.id), (uint8_t *)&roi_y_offset_reg,
+                            sizeof(roi_y_offset_reg));
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
-        ret = ctx->io.write(ctx, VD1943_REG_STAT_ROI_WIDTH(stream_id.id), (uint8_t *)&roi_x_end_reg,
-                            sizeof(roi_x_end_reg));
+        ret = ctx->io.write(ctx, VD1943_REG_STAT_ROI_WIDTH(stream_id.id), (uint8_t *)&roi_x_length_reg,
+                            sizeof(roi_x_length_reg));
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
-        ret = ctx->io.write(ctx, VD1943_REG_STAT_ROI_HEIGHT(stream_id.id), (uint8_t *)&roi_y_end_reg,
-                            sizeof(roi_y_end_reg));
+        ret = ctx->io.write(ctx, VD1943_REG_STAT_ROI_HEIGHT(stream_id.id), (uint8_t *)&roi_y_length_reg,
+                            sizeof(roi_y_length_reg));
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
@@ -1565,8 +1683,8 @@ img_sensor_error_t vd1943_set_selection(img_sensor_ctx_t *ctx, ll_img_sensor_str
 img_sensor_error_t vd1943_get_selection(img_sensor_ctx_t *ctx, ll_img_sensor_stream_id_t stream_id,
                                         ll_img_sensor_selection_t *selection_config) {
     img_sensor_error_t ret;
-    uint16_t roi_x_start_reg = 0;
-    uint16_t roi_y_start_reg = 0;
+    uint16_t roi_x_offset_reg = 0;
+    uint16_t roi_y_offset_reg = 0;
     uint16_t roi_width_reg = 0;
     uint16_t roi_height_reg = 0;
 
@@ -1583,13 +1701,13 @@ img_sensor_error_t vd1943_get_selection(img_sensor_ctx_t *ctx, ll_img_sensor_str
 
     switch (stream_id.type) {
     case LL_IMG_SENSOR_STREAM_TYPE_IMG: {
-        ret = ctx->io.read(ctx, VD1943_REG_ROI_x_WIDTH_OFFSET(stream_id.id), (uint8_t *)&roi_x_start_reg,
-                           sizeof(roi_x_start_reg));
+        ret = ctx->io.read(ctx, VD1943_REG_ROI_x_WIDTH_OFFSET(stream_id.id), (uint8_t *)&roi_x_offset_reg,
+                           sizeof(roi_x_offset_reg));
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
-        ret = ctx->io.read(ctx, VD1943_REG_ROI_x_HEIGHT_OFFSET(stream_id.id), (uint8_t *)&roi_y_start_reg,
-                           sizeof(roi_y_start_reg));
+        ret = ctx->io.read(ctx, VD1943_REG_ROI_x_HEIGHT_OFFSET(stream_id.id), (uint8_t *)&roi_y_offset_reg,
+                           sizeof(roi_y_offset_reg));
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
@@ -1614,13 +1732,13 @@ img_sensor_error_t vd1943_get_selection(img_sensor_ctx_t *ctx, ll_img_sensor_str
         break;
     }
     case LL_IMG_SENSOR_STREAM_TYPE_HISTOGRAM:
-        ret = ctx->io.read(ctx, VD1943_REG_STAT_ROI_WIDTH_OFFSET(stream_id.id), (uint8_t *)&roi_x_start_reg,
-                           sizeof(roi_x_start_reg));
+        ret = ctx->io.read(ctx, VD1943_REG_STAT_ROI_WIDTH_OFFSET(stream_id.id), (uint8_t *)&roi_x_offset_reg,
+                           sizeof(roi_x_offset_reg));
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
-        ret = ctx->io.read(ctx, VD1943_REG_STAT_ROI_HEIGHT_OFFSET(stream_id.id), (uint8_t *)&roi_y_start_reg,
-                           sizeof(roi_y_start_reg));
+        ret = ctx->io.read(ctx, VD1943_REG_STAT_ROI_HEIGHT_OFFSET(stream_id.id), (uint8_t *)&roi_y_offset_reg,
+                           sizeof(roi_y_offset_reg));
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
@@ -1641,11 +1759,11 @@ img_sensor_error_t vd1943_get_selection(img_sensor_ctx_t *ctx, ll_img_sensor_str
         return IMG_SENSOR_ERROR_INVALID_PARAMETER;
     }
 
-    selection_config->x_start = roi_x_start_reg;
-    selection_config->y_start = roi_y_start_reg;
+    selection_config->x_start = roi_x_offset_reg;
+    selection_config->y_start = roi_y_offset_reg;
 
-    selection_config->x_end = roi_x_start_reg + roi_width_reg - 1u;
-    selection_config->y_end = roi_y_start_reg + roi_height_reg - 1u;
+    selection_config->x_end = roi_x_offset_reg + roi_width_reg - 1u;
+    selection_config->y_end = roi_y_offset_reg + roi_height_reg - 1u;
 
     return IMG_SENSOR_ERROR_NONE;
 }
@@ -1658,9 +1776,7 @@ img_sensor_error_t vd1943_set_line_length(img_sensor_ctx_t *ctx, ll_img_sensor_s
                                           uint32_t line_length) {
     img_sensor_error_t ret;
     ll_img_sensor_stream_capabilities_t stream_capabilities;
-    vd1943_stream_ctx_config_t stream_config;
-    uint32_t line_length_norm;
-    uint32_t line_length_reg_val;
+    uint32_t line_length_rounded;
     uint16_t line_length_reg = 0;
 
     if (!ctx) {
@@ -1684,25 +1800,15 @@ img_sensor_error_t vd1943_set_line_length(img_sensor_ctx_t *ctx, ll_img_sensor_s
         return IMG_SENSOR_ERROR_INVALID_PARAMETER; // Line length out of supported range
     }
 
-    /* Round normalized value up to a multiple of 4. */
-    line_length_norm =
+    /* LINE_LENGTH is written as the raw register value (VT pixel-clock ticks
+     * per line). It must be a multiple of 4. */
+    line_length_rounded =
         ((line_length + (VD1943_LINE_LENGTH_STEP - 1U)) / VD1943_LINE_LENGTH_STEP) * VD1943_LINE_LENGTH_STEP;
-    if (line_length_norm > stream_capabilities.line_length.max) {
-        line_length_norm = stream_capabilities.line_length.max;
+    if (line_length_rounded > stream_capabilities.line_length.max) {
+        line_length_rounded = stream_capabilities.line_length.max;
     }
 
-    /* Apply the GS x2 ratio at the register boundary. */
-    ret = vd1943_get_stream_config(ctx, stream_id, &stream_config);
-    if (ret != IMG_SENSOR_ERROR_NONE) {
-        return ret;
-    }
-    line_length_reg_val =
-        (stream_config.shutter_type == VD1943_GLOBAL_SHUTTER) ? (line_length_norm * 2U) : line_length_norm;
-    if (line_length_reg_val > UINT16_MAX) {
-        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
-    }
-
-    line_length_reg = (uint16_t)line_length_reg_val;
+    line_length_reg = (uint16_t)line_length_rounded;
     ret = ctx->io.write(ctx, VD1943_REG_LINE_LENGTH, (uint8_t *)&line_length_reg, sizeof(line_length_reg));
     if (ret != IMG_SENSOR_ERROR_NONE) {
         return ret;
@@ -1714,7 +1820,6 @@ img_sensor_error_t vd1943_set_line_length(img_sensor_ctx_t *ctx, ll_img_sensor_s
 img_sensor_error_t vd1943_get_line_length(img_sensor_ctx_t *ctx, ll_img_sensor_stream_id_t stream_id,
                                           uint32_t *line_length) {
     img_sensor_error_t ret;
-    vd1943_stream_ctx_config_t stream_config;
     uint16_t line_length_reg = 0;
 
     if (!ctx || !line_length) {
@@ -1728,18 +1833,12 @@ img_sensor_error_t vd1943_get_line_length(img_sensor_ctx_t *ctx, ll_img_sensor_s
         return IMG_SENSOR_ERROR_INVALID_PARAMETER;
     }
 
+    /* Raw register pass-through: caller gets VT pixel-clock ticks per line. */
     ret = ctx->io.read(ctx, VD1943_REG_LINE_LENGTH, (uint8_t *)&line_length_reg, sizeof(line_length_reg));
     if (ret != IMG_SENSOR_ERROR_NONE) {
         return ret;
     }
-
-    /* Convert back to normalized (RS-equivalent) units. */
-    ret = vd1943_get_stream_config(ctx, stream_id, &stream_config);
-    if (ret != IMG_SENSOR_ERROR_NONE) {
-        return ret;
-    }
-    *line_length = (stream_config.shutter_type == VD1943_GLOBAL_SHUTTER) ? ((uint32_t)line_length_reg / 2U)
-                                                                         : (uint32_t)line_length_reg;
+    *line_length = (uint32_t)line_length_reg;
     return IMG_SENSOR_ERROR_NONE;
 }
 
@@ -2028,6 +2127,7 @@ img_sensor_error_t vd1943_us_to_lines(img_sensor_ctx_t *ctx, ll_img_sensor_strea
     uint32_t line_length;
     uint64_t tmp_lines;
     uint64_t real_time_us;
+    vd1943_stream_ctx_config_t current_config;
 
     if (!ctx || !lines || !rounded) {
         return IMG_SENSOR_ERROR_INVALID_PARAMETER;
@@ -2046,17 +2146,29 @@ img_sensor_error_t vd1943_us_to_lines(img_sensor_ctx_t *ctx, ll_img_sensor_strea
         return ret;
     }
 
-    /* VD1943 pixel rate = pixel_clock_hz * 4 */
-    /* lines = time_us * pixel_clock_hz * 4 / (line_length * 1_000_000) */
-    tmp_lines =
-        ((uint64_t)time_us * (uint64_t)vd1943_ctx->pixel_clock_hz * 4ULL) / ((uint64_t)line_length * 1000000ULL);
+    ret = vd1943_get_stream_config(ctx, stream_id, &current_config);
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+
+    /* VT pixel rate (ticks per second consumed by LINE_LENGTH):
+     *   RS: vt_pixel_clock = pixel_clock_hz * 4
+     *   GS: vt_pixel_clock = pixel_clock_hz * 8  (2 ADC rows read in parallel)
+     * The line_length value passed here is the raw register value, so the
+     * extra x2 in GS exactly compensates the doubled register value. */
+    uint64_t pixel_rate = (uint64_t)vd1943_ctx->pixel_clock_hz * 4ULL;
+    if (current_config.shutter_type == VD1943_GLOBAL_SHUTTER) {
+        pixel_rate *= 2ULL;
+    }
+
+    /* lines = time_us * vt_pixel_clock / (line_length * 1_000_000) */
+    tmp_lines = ((uint64_t)time_us * pixel_rate) / ((uint64_t)line_length * 1000000ULL);
     if (tmp_lines > (uint64_t)UINT32_MAX) {
         return IMG_SENSOR_ERROR_INVALID_PARAMETER;
     }
     *lines = (uint32_t)tmp_lines;
 
-    real_time_us =
-        ((uint64_t)(*lines) * (uint64_t)line_length * 1000000ULL) / ((uint64_t)vd1943_ctx->pixel_clock_hz * 4ULL);
+    real_time_us = ((uint64_t)(*lines) * (uint64_t)line_length * 1000000ULL) / (pixel_rate);
     if (real_time_us != (uint64_t)time_us) {
         *rounded = true;
     }
@@ -2070,6 +2182,7 @@ img_sensor_error_t vd1943_lines_to_us(img_sensor_ctx_t *ctx, ll_img_sensor_strea
     uint32_t line_length;
     uint64_t tmp_time_us;
     uint64_t real_lines;
+    vd1943_stream_ctx_config_t current_config;
 
     if (!ctx || !time_us || !rounded) {
         return IMG_SENSOR_ERROR_INVALID_PARAMETER;
@@ -2088,17 +2201,25 @@ img_sensor_error_t vd1943_lines_to_us(img_sensor_ctx_t *ctx, ll_img_sensor_strea
         return ret;
     }
 
-    /* VD1943 pixel rate = pixel_clock_hz * 4 */
-    /* time_us = lines * line_length * 1_000_000 / (pixel_clock_hz * 4) */
-    tmp_time_us =
-        ((uint64_t)lines * (uint64_t)line_length * 1000000ULL) / ((uint64_t)vd1943_ctx->pixel_clock_hz * 4ULL);
+    /* VT pixel rate (see vd1943_us_to_lines for the rationale of the x2 in GS). */
+    ret = vd1943_get_stream_config(ctx, stream_id, &current_config);
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+
+    uint64_t pixel_rate = (uint64_t)vd1943_ctx->pixel_clock_hz * 4ULL;
+    if (current_config.shutter_type == VD1943_GLOBAL_SHUTTER) {
+        pixel_rate *= 2ULL;
+    }
+
+    /* time_us = lines * line_length * 1_000_000 / vt_pixel_clock */
+    tmp_time_us = ((uint64_t)lines * (uint64_t)line_length * 1000000ULL) / (pixel_rate);
     if (tmp_time_us > (uint64_t)UINT32_MAX) {
         return IMG_SENSOR_ERROR_INVALID_PARAMETER;
     }
     *time_us = (uint32_t)tmp_time_us;
 
-    real_lines =
-        ((uint64_t)(*time_us) * (uint64_t)vd1943_ctx->pixel_clock_hz * 4ULL) / ((uint64_t)line_length * 1000000ULL);
+    real_lines = ((uint64_t)(*time_us) * (uint64_t)line_length * 1000000ULL) / (pixel_rate);
     if (real_lines != (uint64_t)lines) {
         *rounded = true;
     }
