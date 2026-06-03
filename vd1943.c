@@ -1595,9 +1595,9 @@ img_sensor_error_t vd1943_set_selection(img_sensor_ctx_t *ctx, ll_img_sensor_str
     if (selection_config.x_start >= selection_config.x_end || selection_config.y_start >= selection_config.y_end) {
         return IMG_SENSOR_ERROR_INVALID_PARAMETER; // Invalid ROI coordinates
     }
-    if (VD1943_IS_OUT_CAPABILITY_RANGE(selection_config.x_end - selection_config.x_start,
+    if (VD1943_IS_OUT_CAPABILITY_RANGE(selection_config.x_end - selection_config.x_start + 1u,
                                        stream_capabilities.frame_width) ||
-        VD1943_IS_OUT_CAPABILITY_RANGE(selection_config.y_end - selection_config.y_start,
+        VD1943_IS_OUT_CAPABILITY_RANGE(selection_config.y_end - selection_config.y_start + 1u,
                                        stream_capabilities.frame_height)) {
         return IMG_SENSOR_ERROR_INVALID_PARAMETER; // ROI coordinates out of sensor capability range
     }
