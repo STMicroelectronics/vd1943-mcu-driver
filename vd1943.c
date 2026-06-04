@@ -224,6 +224,19 @@
 #error "Please update LL_IMG_MAX_STREAMS to support VD1943_CTX_ACTIVE * VD1943_STREAMS_BY_CTX"
 #endif
 
+// sequence management for multi-stream synchronization in multi-context scenario
+#define VD1943_CTX_SEQUENCE_REG_NB  2u
+#define VD1943_CTX_SEQUENCE_SLOT_NB 32u
+#define VD1943_CTX_SLOTS_PER_REG    16u
+#define VD1943_CTX_SLOT_BITS        2u
+#define VD1943_CTX_SLOT_MASK        0x3u
+#define VD1943_CTX_NB_MAX           4u /* HW: 4 contexts -> 2-bit ctx_id */
+
+typedef struct {
+    uint8_t slot[VD1943_CTX_SEQUENCE_SLOT_NB];
+    uint8_t active_count;
+} vd1943_sequence_t;
+
 // stream config :
 #define VD1943_CONFIG_GS_RGBNIR_RAW8           0x01 // CONFIG 1 - Global shutter single exposure RGBNIR RAW8
 #define VD1943_CONFIG_GS_RGBNIR_RAW10          0x02 // CONFIG 2 - Global shutter single exposure RGBNIR RAW10
@@ -650,6 +663,9 @@ static img_sensor_error_t vd1943_get_stream_config(img_sensor_ctx_t *ctx, ll_img
                                                    vd1943_stream_ctx_config_t *out_config);
 static img_sensor_error_t vd1943_set_stream_config(img_sensor_ctx_t *ctx, ll_img_sensor_stream_id_t stream_id,
                                                    vd1943_stream_ctx_config_t config);
+
+static img_sensor_error_t vd1943_sequence_read(img_sensor_ctx_t *ctx, vd1943_sequence_t *sequence);
+static img_sensor_error_t vd1943_sequence_write(img_sensor_ctx_t *ctx, const vd1943_sequence_t *sequence);
 
 static img_sensor_error_t vd1943_ctrl_get_fw_error(img_sensor_ctx_t *ctx,
                                                    ll_img_sensor_vd1943_ctrl_fw_error_t *error_fw);
@@ -1237,84 +1253,36 @@ img_sensor_error_t vd1943_set_stream_ctrl(img_sensor_ctx_t *ctx, ll_img_sensor_s
     if (ret != IMG_SENSOR_ERROR_NONE) {
         return ret;
     }
-    uint32_t context_switch_sequences_vector_reg[2];
-    uint8_t context_switch_loop_element_reg;
 
-    ret = ctx->io.read(ctx, VD1943_REG_CONTEXT_SWITCH_SEQUENCES_VECTOR(0),
-                       (uint8_t *)&context_switch_sequences_vector_reg[0],
-                       sizeof(context_switch_sequences_vector_reg[0]));
-
-    if (ret != IMG_SENSOR_ERROR_NONE) {
-        return ret;
-    }
-    /*
-    ret = ctx->io.read(ctx, VD1943_REG_CONTEXT_SWITCH_SEQUENCES_VECTOR(1),
-                       (uint8_t *)&context_switch_sequences_vector_reg[1],
-                       sizeof(context_switch_sequences_vector_reg[1]));
-
-    if (ret != IMG_SENSOR_ERROR_NONE) {
-        return ret;
-    }
-        */
-    ret = ctx->io.read(ctx, VD1943_REG_CONTEXT_SWITCH_LOOP_ELEMENT, &context_switch_loop_element_reg,
-                       sizeof(context_switch_loop_element_reg));
+    // sequence management to enable mutli stream ( with default sequence ctx n, ctx n+1, ... )
+    // load current sequence
+    vd1943_sequence_t sequence;
+    ret = vd1943_sequence_read(ctx, &sequence);
     if (ret != IMG_SENSOR_ERROR_NONE) {
         return ret;
     }
 
-    struct _vect_config {
-        uint8_t ctx_id;
-        bool enable;
-    } vect_config[16] = { 0 };
-    for (uint8_t i = 0; i < 16; i++) {
-        vect_config[i].ctx_id = ((context_switch_sequences_vector_reg[0] & (3u << i * 2)) >> (i * 2)) & 0x3;
-        if (i <= context_switch_loop_element_reg) {
-            vect_config[i].enable = true;
-        } else {
-            vect_config[i].enable = false;
+    // identify current ctx enable
+    bool ctx_enabled[VD1943_CTX_NB_MAX] = { false };
+    for (uint8_t i = 0; i < sequence.active_count; i++) {
+        if (sequence.slot[i] < VD1943_CTX_NB_MAX) {
+            ctx_enabled[sequence.slot[i]] = true;
         }
     }
+    // update ctx enable according to config
+    ctx_enabled[stream_id.id] = config.enable;
 
-    vect_config[stream_id.id].enable = config.enable;
-    vect_config[stream_id.id].ctx_id = stream_id.id; // for simplicity, map stream of a given context to its own
-                                                     // context, but could be adapted to allow more complex mapping
-    for (uint8_t i = 0; i < 16; i++) {
-        if (vect_config[i].enable) {
-            // if the stream is enabled, set the corresponding context in the sequence vector register, otherwise clear
-            // it
-            context_switch_sequences_vector_reg[0] =
-                (context_switch_sequences_vector_reg[0] & ~(3u << i * 2)) | (vect_config[i].ctx_id << (i * 2));
+    // write new sequence with updated ctx enable
+    sequence.active_count = 0;
+    for (uint8_t ctx_id = 0; ctx_id < VD1943_CTX_NB_MAX; ctx_id++) {
+        if (ctx_enabled[ctx_id]) {
+            sequence.slot[sequence.active_count++] = ctx_id;
         }
     }
-
-    context_switch_loop_element_reg = 0;
-    for (uint8_t i = 0; i < 16; i++) {
-        if (vect_config[i].enable) {
-            context_switch_loop_element_reg++;
-        }
+    if (sequence.active_count == 0) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER; /* at least one ctx must stay active */
     }
-    // make sure there is at least one context actif
-    if (context_switch_loop_element_reg == 0) {
-        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
-    }
-
-    context_switch_loop_element_reg--; // loop element is the number of active context -1, so if 2 context are active,
-                                       // loop element is 1
-    // write back the updated configuration
-    ret = ctx->io.write(ctx, VD1943_REG_CONTEXT_SWITCH_SEQUENCES_VECTOR(0),
-                        (uint8_t *)&context_switch_sequences_vector_reg[0],
-                        sizeof(context_switch_sequences_vector_reg[0]));
-    if (ret != IMG_SENSOR_ERROR_NONE) {
-        return ret;
-    }
-    /*
-    ret = ctx->io.write(ctx, VD1943_REG_CONTEXT_SWITCH_SEQUENCES_VECTOR(1), (uint8_t
-    *)&context_switch_sequences_vector_reg[1], sizeof(context_switch_sequences_vector_reg[1])); if (ret !=
-    IMG_SENSOR_ERROR_NONE) { return ret;
-    }
-    */
-    ret = ctx->io.write(ctx, VD1943_REG_CONTEXT_SWITCH_LOOP_ELEMENT, &context_switch_loop_element_reg,
-                        sizeof(context_switch_loop_element_reg));
+    ret = vd1943_sequence_write(ctx, &sequence);
     if (ret != IMG_SENSOR_ERROR_NONE) {
         return ret;
     }
@@ -1364,33 +1332,16 @@ img_sensor_error_t vd1943_get_stream_ctrl(img_sensor_ctx_t *ctx, ll_img_sensor_s
         return ret;
     }
 
-    uint32_t context_switch_sequences_vector_reg[2];
-    uint8_t context_switch_loop_element_reg;
-
-    ret = ctx->io.read(ctx, VD1943_REG_CONTEXT_SWITCH_SEQUENCES_VECTOR(0),
-                       (uint8_t *)&context_switch_sequences_vector_reg[0],
-                       sizeof(context_switch_sequences_vector_reg[0]));
-
-    if (ret != IMG_SENSOR_ERROR_NONE) {
-        return ret;
-    }
-    ret = ctx->io.read(ctx, VD1943_REG_CONTEXT_SWITCH_SEQUENCES_VECTOR(1),
-                       (uint8_t *)&context_switch_sequences_vector_reg[1],
-                       sizeof(context_switch_sequences_vector_reg[1]));
-
-    if (ret != IMG_SENSOR_ERROR_NONE) {
-        return ret;
-    }
-    ret = ctx->io.read(ctx, VD1943_REG_CONTEXT_SWITCH_LOOP_ELEMENT, &context_switch_loop_element_reg,
-                       sizeof(context_switch_loop_element_reg));
+    vd1943_sequence_t sequence;
+    ret = vd1943_sequence_read(ctx, &sequence);
     if (ret != IMG_SENSOR_ERROR_NONE) {
         return ret;
     }
 
+    /* A stream is "enabled" iff its ctx_id appears in at least one active slot. */
     config->enable = false;
-    for (uint8_t i = 0; i < context_switch_loop_element_reg + 1; i++) {
-        uint8_t ctx = ((context_switch_sequences_vector_reg[0] & (3u << i * 2)) >> (i * 2));
-        if (ctx == stream_id.id) {
+    for (uint8_t i = 0; i < sequence.active_count; i++) {
+        if (sequence.slot[i] == stream_id.id) {
             config->enable = true;
             break;
         }
@@ -2662,6 +2613,77 @@ static img_sensor_error_t vd1943_set_stream_config(img_sensor_ctx_t *ctx, ll_img
     }
 
     return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+}
+
+static img_sensor_error_t vd1943_sequence_read(img_sensor_ctx_t *ctx, vd1943_sequence_t *sequence) {
+    img_sensor_error_t ret;
+    uint32_t vector_reg[VD1943_CTX_SEQUENCE_REG_NB] = { 0 };
+    uint8_t loop_element_reg = 0;
+
+    if (!ctx || !sequence) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+
+    for (uint8_t r = 0; r < VD1943_CTX_SEQUENCE_REG_NB; r++) {
+        ret = ctx->io.read(ctx, VD1943_REG_CONTEXT_SWITCH_SEQUENCES_VECTOR(r), (uint8_t *)&vector_reg[r],
+                           sizeof(vector_reg[r]));
+        if (ret != IMG_SENSOR_ERROR_NONE) {
+            return ret;
+        }
+    }
+    ret = ctx->io.read(ctx, VD1943_REG_CONTEXT_SWITCH_LOOP_ELEMENT, &loop_element_reg, sizeof(loop_element_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    if ((uint32_t)loop_element_reg >= VD1943_CTX_SEQUENCE_SLOT_NB) {
+        return IMG_SENSOR_ERROR_INVALID_STATE;
+    }
+
+    for (uint8_t i = 0; i < VD1943_CTX_SEQUENCE_SLOT_NB; i++) {
+        sequence->slot[i] = 0;
+    }
+    sequence->active_count = (uint8_t)(loop_element_reg + 1u);
+    for (uint8_t i = 0; i < sequence->active_count; i++) {
+        uint8_t reg_idx = i / VD1943_CTX_SLOTS_PER_REG;
+        uint8_t shift = (i % VD1943_CTX_SLOTS_PER_REG) * VD1943_CTX_SLOT_BITS;
+        sequence->slot[i] = (uint8_t)((vector_reg[reg_idx] >> shift) & VD1943_CTX_SLOT_MASK);
+    }
+    return IMG_SENSOR_ERROR_NONE;
+}
+
+static img_sensor_error_t vd1943_sequence_write(img_sensor_ctx_t *ctx, const vd1943_sequence_t *sequence) {
+    img_sensor_error_t ret;
+    uint32_t vector_reg[VD1943_CTX_SEQUENCE_REG_NB] = { 0 };
+    uint8_t loop_element_reg;
+
+    if (!ctx || !sequence) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    if (sequence->active_count == 0 || sequence->active_count > VD1943_CTX_SEQUENCE_SLOT_NB) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    for (uint8_t i = 0; i < sequence->active_count; i++) {
+        if (sequence->slot[i] >= VD1943_CTX_NB_MAX) {
+            return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+        }
+        uint8_t reg_idx = i / VD1943_CTX_SLOTS_PER_REG;
+        uint8_t shift = (i % VD1943_CTX_SLOTS_PER_REG) * VD1943_CTX_SLOT_BITS;
+        vector_reg[reg_idx] |= ((uint32_t)sequence->slot[i] & VD1943_CTX_SLOT_MASK) << shift;
+    }
+    loop_element_reg = (uint8_t)(sequence->active_count - 1u);
+
+    for (uint8_t r = 0; r < VD1943_CTX_SEQUENCE_REG_NB; r++) {
+        ret = ctx->io.write(ctx, VD1943_REG_CONTEXT_SWITCH_SEQUENCES_VECTOR(r), (uint8_t *)&vector_reg[r],
+                            sizeof(vector_reg[r]));
+        if (ret != IMG_SENSOR_ERROR_NONE) {
+            return ret;
+        }
+    }
+    ret = ctx->io.write(ctx, VD1943_REG_CONTEXT_SWITCH_LOOP_ELEMENT, &loop_element_reg, sizeof(loop_element_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    return IMG_SENSOR_ERROR_NONE;
 }
 
 static img_sensor_error_t vd1943_ctrl_get_fw_error(img_sensor_ctx_t *ctx,
