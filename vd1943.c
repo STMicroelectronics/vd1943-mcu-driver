@@ -131,6 +131,10 @@
 #define VD1943_REG_DIGITAL_GAIN_P2(ctx)          (VD1943_REG_STREAM_CTX_DYNAMIC(ctx) + UINT16_C(0x000C))
 #define VD1943_REG_DIGITAL_GAIN_P3(ctx)          (VD1943_REG_STREAM_CTX_DYNAMIC(ctx) + UINT16_C(0x000E))
 
+// GROUP_PARAMETER_HOLD register values
+#define VD1943_GROUP_PARAMETER_HOLD_ENABLE  UINT8_C(0x01)
+#define VD1943_GROUP_PARAMETER_HOLD_DISABLE UINT8_C(0x00)
+
 /* Pixel array — : adjust to actual VD1943 values */
 #define VD1943_MAX_WIDTH  2564u
 #define VD1943_MAX_HEIGHT 1984u
@@ -1950,41 +1954,51 @@ img_sensor_error_t vd1943_set_exposure(img_sensor_ctx_t *ctx, ll_img_sensor_stre
         }
 
         analog_gain_reg = (uint8_t)expo_config.config.manual.gain_analog;
-        ret = ctx->io.write(ctx, VD1943_REG_ANALOG_GAIN(stream_id.id), &analog_gain_reg, sizeof(analog_gain_reg));
+        digital_gain_reg = (uint16_t)expo_config.config.manual.gain_digital;
+        integration_time_reg = (uint16_t)expo_config.config.manual.exposure_time;
+
+        uint8_t group_hold = VD1943_GROUP_PARAMETER_HOLD_ENABLE;
+        ret = ctx->io.write(ctx, VD1943_REG_GROUP_PARAMETER_HOLD(stream_id.id), &group_hold, sizeof(group_hold));
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
 
-        digital_gain_reg = (uint16_t)expo_config.config.manual.gain_digital;
+        ret = ctx->io.write(ctx, VD1943_REG_ANALOG_GAIN(stream_id.id), &analog_gain_reg, sizeof(analog_gain_reg));
+        if (ret == IMG_SENSOR_ERROR_NONE) {
         ret = ctx->io.write(ctx, VD1943_REG_DIGITAL_GAIN_P1(stream_id.id), (uint8_t *)&digital_gain_reg,
                             sizeof(digital_gain_reg));
-        if (ret != IMG_SENSOR_ERROR_NONE) {
-            return ret;
         }
+        if (ret == IMG_SENSOR_ERROR_NONE) {
         ret = ctx->io.write(ctx, VD1943_REG_DIGITAL_GAIN_P2(stream_id.id), (uint8_t *)&digital_gain_reg,
                             sizeof(digital_gain_reg));
-        if (ret != IMG_SENSOR_ERROR_NONE) {
-            return ret;
         }
+        if (ret == IMG_SENSOR_ERROR_NONE) {
         ret = ctx->io.write(ctx, VD1943_REG_DIGITAL_GAIN_P3(stream_id.id), (uint8_t *)&digital_gain_reg,
                             sizeof(digital_gain_reg));
-        if (ret != IMG_SENSOR_ERROR_NONE) {
-            return ret;
         }
+        if (ret == IMG_SENSOR_ERROR_NONE) {
         ret = ctx->io.write(ctx, VD1943_REG_DIGITAL_GAIN_P4(stream_id.id), (uint8_t *)&digital_gain_reg,
                             sizeof(digital_gain_reg));
-        if (ret != IMG_SENSOR_ERROR_NONE) {
-            return ret;
+        }
+        if (ret == IMG_SENSOR_ERROR_NONE) {
+            ret = ctx->io.write(ctx, VD1943_REG_INTEGRATION_TIME_PRIMARY(stream_id.id),
+                                (uint8_t *)&integration_time_reg, sizeof(integration_time_reg));
         }
 
-        integration_time_reg = (uint16_t)expo_config.config.manual.exposure_time;
-        ret = ctx->io.write(ctx, VD1943_REG_INTEGRATION_TIME_PRIMARY(stream_id.id), (uint8_t *)&integration_time_reg,
-                            sizeof(integration_time_reg));
+        // Always release the hold, even on a write error, so the sensor does not stay frozen.
+        group_hold = VD1943_GROUP_PARAMETER_HOLD_DISABLE;
+        img_sensor_error_t release_ret =
+            ctx->io.write(ctx, VD1943_REG_GROUP_PARAMETER_HOLD(stream_id.id), &group_hold, sizeof(group_hold));
+        if (ret == IMG_SENSOR_ERROR_NONE) {
+            ret = release_ret;
+        }
         if (ret != IMG_SENSOR_ERROR_NONE) {
             return ret;
         }
 
         break;
+    case IMG_SENSOR_EXPOSURE_MODE_AUTO:
+        return IMG_SENSOR_ERROR_UNSUPPORTED_MODE; // Auto exposure mode is not supported by the sensor
     default:
         return IMG_SENSOR_ERROR_INVALID_PARAMETER;
     }
