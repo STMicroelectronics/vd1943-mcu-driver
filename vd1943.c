@@ -677,7 +677,6 @@ img_sensor_error_t vd1943_init(img_sensor_ctx_t *ctx, const img_sensor_hw_config
     uint32_t default_reg_val = 0;
     uint16_t default_line_length = VD1943_DEFAULT_LINE_LENGTH;
     uint16_t default_frame_length = VD1943_DEFAULT_FRAME_LENGTH;
-    uint8_t reg = 0;
 
     if (!ctx || !hw_config || !io_ctrl) {
         return IMG_SENSOR_ERROR_INVALID_PARAMETER;
@@ -806,33 +805,6 @@ img_sensor_error_t vd1943_init(img_sensor_ctx_t *ctx, const img_sensor_hw_config
             return ret;
         }
     }
-    /*
-        reg = 0x01;
-        ret = ctx->io.write(ctx, 0x78d, &reg, sizeof(reg));
-        if (ret != IMG_SENSOR_ERROR_NONE) {
-            return ret;
-        }
-        reg = 0x04;
-        ret = ctx->io.write(ctx, 0x78e, &reg, sizeof(reg));
-        if (ret != IMG_SENSOR_ERROR_NONE) {
-            return ret;
-        }
-        reg = 0xff;
-        ret = ctx->io.write(ctx, 0x78f, &reg, sizeof(reg));
-        if (ret != IMG_SENSOR_ERROR_NONE) {
-            return ret;
-        }
-        reg = 0x3f;
-        ret = ctx->io.write(ctx, 0x786, &reg, sizeof(reg));
-        if (ret != IMG_SENSOR_ERROR_NONE) {
-            return ret;
-        }
-        reg = 0x7f;
-        ret = ctx->io.write(ctx, 0x787, &reg, sizeof(reg));
-        if (ret != IMG_SENSOR_ERROR_NONE) {
-            return ret;
-        }
-    */
     ctx->state |= LL_IMG_SENSOR_STATE_READY;
     return IMG_SENSOR_ERROR_NONE;
 }
