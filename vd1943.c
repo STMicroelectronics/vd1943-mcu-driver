@@ -233,7 +233,6 @@ typedef struct {
 
 #define VD1943_DEFAULT_LINE_LENGTH  UINT16_C(4180)
 #define VD1943_DEFAULT_FRAME_LENGTH UINT16_C(2991)
-#define VD1943_DEFAULT_CONFIG       VD1943_CONFIG_RS_RGB_RAW10
 
 typedef enum {
     VD1943_DYNAMIC_RANGE_SDR = 0,
@@ -675,7 +674,7 @@ img_sensor_error_t vd1943_init(img_sensor_ctx_t *ctx, const img_sensor_hw_config
     uint32_t ext_clock_reg_val = 0;
     uint32_t ndiv = 0;
     uint8_t roi_mapping_reg_val = 0;
-    uint32_t default_reg_val = VD1943_DEFAULT_CONFIG;
+    uint32_t default_reg_val = 0;
     uint16_t default_line_length = VD1943_DEFAULT_LINE_LENGTH;
     uint16_t default_frame_length = VD1943_DEFAULT_FRAME_LENGTH;
     uint8_t reg = 0;
@@ -774,7 +773,19 @@ img_sensor_error_t vd1943_init(img_sensor_ctx_t *ctx, const img_sensor_hw_config
             return ret;
         }
     }
-    // default stream configuration : RS, RGB, RAW10, no subsampling, SDR, no upscaling, no split exposure
+
+    if (vd1943_ctx->optical_rev == VD1943_OPTICAL_REV_MONO) {
+        // setup default mono stream configuration : RS, RGB, RAW10, no subsampling, SDR, no upscaling, no split
+        // exposure
+        default_reg_val = VD1943_CONFIG_RS_MONO_RAW10;
+    } else if (vd1943_ctx->optical_rev == VD1943_OPTICAL_REV_RGBNIR) {
+        // setup default RGB-NIR stream configuration : RS, RGB-NIR, RAW10, no subsampling, SDR, no upscaling, no split
+        // exposure
+        default_reg_val = VD1943_CONFIG_RS_RGB_RAW10;
+    } else {
+        return IMG_SENSOR_ERROR_INVALID_DEVICE;
+    }
+
     for (uint8_t ctx_id = 0; ctx_id < VD1943_CTX_ACTIVE; ctx_id++) {
         ret = ctx->io.write(ctx, VD1943_REG_SENSOR_CONFIGURATION(ctx_id), (uint8_t *)&default_reg_val,
                             sizeof(default_reg_val));
@@ -795,33 +806,33 @@ img_sensor_error_t vd1943_init(img_sensor_ctx_t *ctx, const img_sensor_hw_config
             return ret;
         }
     }
-
-    reg = 0x01;
-    ret = ctx->io.write(ctx, 0x78d, &reg, sizeof(reg));
-    if (ret != IMG_SENSOR_ERROR_NONE) {
-        return ret;
-    }
-    reg = 0x04;
-    ret = ctx->io.write(ctx, 0x78e, &reg, sizeof(reg));
-    if (ret != IMG_SENSOR_ERROR_NONE) {
-        return ret;
-    }
-    reg = 0xff;
-    ret = ctx->io.write(ctx, 0x78f, &reg, sizeof(reg));
-    if (ret != IMG_SENSOR_ERROR_NONE) {
-        return ret;
-    }
-    reg = 0x3f;
-    ret = ctx->io.write(ctx, 0x786, &reg, sizeof(reg));
-    if (ret != IMG_SENSOR_ERROR_NONE) {
-        return ret;
-    }
-    reg = 0x7f;
-    ret = ctx->io.write(ctx, 0x787, &reg, sizeof(reg));
-    if (ret != IMG_SENSOR_ERROR_NONE) {
-        return ret;
-    }
-
+    /*
+        reg = 0x01;
+        ret = ctx->io.write(ctx, 0x78d, &reg, sizeof(reg));
+        if (ret != IMG_SENSOR_ERROR_NONE) {
+            return ret;
+        }
+        reg = 0x04;
+        ret = ctx->io.write(ctx, 0x78e, &reg, sizeof(reg));
+        if (ret != IMG_SENSOR_ERROR_NONE) {
+            return ret;
+        }
+        reg = 0xff;
+        ret = ctx->io.write(ctx, 0x78f, &reg, sizeof(reg));
+        if (ret != IMG_SENSOR_ERROR_NONE) {
+            return ret;
+        }
+        reg = 0x3f;
+        ret = ctx->io.write(ctx, 0x786, &reg, sizeof(reg));
+        if (ret != IMG_SENSOR_ERROR_NONE) {
+            return ret;
+        }
+        reg = 0x7f;
+        ret = ctx->io.write(ctx, 0x787, &reg, sizeof(reg));
+        if (ret != IMG_SENSOR_ERROR_NONE) {
+            return ret;
+        }
+    */
     ctx->state |= LL_IMG_SENSOR_STATE_READY;
     return IMG_SENSOR_ERROR_NONE;
 }
