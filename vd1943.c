@@ -131,14 +131,16 @@
 #define VD1943_GROUP_PARAMETER_HOLD_ENABLE  UINT8_C(0x01)
 #define VD1943_GROUP_PARAMETER_HOLD_DISABLE UINT8_C(0x00)
 
-// Pixel array — : adjust to actual VD1943 values
+// Pixel array: adjust to actual VD1943 values
 #define VD1943_MAX_WIDTH  2564u
 #define VD1943_MAX_HEIGHT 1984u
 
 #define VD1943_VBLANK_MIN 238u // Minimum vertical blanking in lines — adjust as needed
 
 #define VD1943_LINE_LENGTH_MIN  UINT32_C(3372)
-#define VD1943_LINE_LENGTH_MAX  UINT32_C(5060)
+// Datasheet defines max recommended Line_length = 5060.
+// Higher value is possible (especially with "small" receivers) but could impact Image Quality.
+#define VD1943_LINE_LENGTH_MAX  UINT32_C(VD1943_LINE_LENGTH_MIN * 3)
 #define VD1943_LINE_LENGTH_STEP UINT32_C(4)
 
 // MIPI LP-HS-LP transition overhead added to every line on the MIPI in nanoseconds
