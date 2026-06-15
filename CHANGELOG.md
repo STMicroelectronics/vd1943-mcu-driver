@@ -1,7 +1,7 @@
 # Changelog
 
 
-## [Unreleased]
+## [2.0.0] - 2026-06-15
 
 First implementation of the VD1943 driver compatible with the
 [mcu-img-sensor](https://github.com/STMicroelectronics/mcu-img-sensor) `ll_img_sensor.h` API.
