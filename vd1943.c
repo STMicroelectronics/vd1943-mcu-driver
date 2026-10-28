@@ -1321,7 +1321,7 @@ img_sensor_error_t vd1943_get_pixel_pattern(img_sensor_ctx_t *ctx, ll_img_sensor
             *pixel_pattern = IMG_SENSOR_PIXEL_PATTERN_RGGB;
             break;
         case LL_IMG_SENSOR_FLIP_XY:
-            *pixel_pattern = IMG_SENSOR_PIXEL_PATTERN_GRBG;
+            *pixel_pattern = IMG_SENSOR_PIXEL_PATTERN_GBRG;
             break;
         default:
             return IMG_SENSOR_ERROR_INVALID_PARAMETER;
