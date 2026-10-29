@@ -102,6 +102,12 @@
     (VD1943_REG_STREAM_STATICS + (i) * UINT16_C(0x0004) + UINT16_C(0x01D0))
 #define VD1943_REG_CONTEXT_SWITCH_LOOP_ELEMENT (VD1943_REG_STREAM_STATICS + UINT16_C(0x01D8))
 #define VD1943_REG_OIF_DT_STAT                 (VD1943_REG_STREAM_STATICS + UINT16_C(0x01E8))
+#define VD1943_REG_CFA_BLENDER_ALPHA_CTRL      (VD1943_REG_STREAM_STATICS + UINT16_C(0x1e1))
+#define VD1943_REG_CFA_BLENDER_ALPHA_R         (VD1943_REG_STREAM_STATICS + UINT16_C(0x1ea))
+#define VD1943_REG_CFA_BLENDER_ALPHA_B         (VD1943_REG_STREAM_STATICS + UINT16_C(0x1ec))
+#define VD1943_REG_CFA_BLENDER_ALPHA_GIB       (VD1943_REG_STREAM_STATICS + UINT16_C(0x1ee))
+
+#define VD1943_CFA_BLENDER_ALPHA_CTRL_MODE_MASK UINT8_C(0x3)
 
 // Register map - stream ctx static
 #define VD1943_REG_STREAM_CTX_STATICS(ctx)     UINT16_C(0x0B40 + (ctx) * UINT16_C(0x0048))
@@ -622,6 +628,11 @@ static img_sensor_error_t vd1943_ctrl_set_flip(img_sensor_ctx_t *ctx, ll_img_sen
 
 static img_sensor_error_t vd1943_ctrl_set_pixel_pattern(img_sensor_ctx_t *ctx,
                                                         ll_img_sensor_vd1943_ctrl_pixel_pattern_t *pixel_pattern);
+
+static img_sensor_error_t vd1943_ctrl_get_cfa_blender(img_sensor_ctx_t *ctx,
+                                                      ll_img_sensor_vd1943_ctrl_cfa_blender_t *cfa_blender);
+static img_sensor_error_t vd1943_ctrl_set_cfa_blender(img_sensor_ctx_t *ctx,
+                                                      ll_img_sensor_vd1943_ctrl_cfa_blender_t *cfa_blender);
 
 static img_sensor_error_t
 vd1943_ctrl_get_interpacket_delay(img_sensor_ctx_t *ctx,
@@ -2111,6 +2122,9 @@ img_sensor_error_t vd1943_get_ctrl(img_sensor_ctx_t *ctx, ll_img_sensor_ctrl_t c
     case LL_IMG_SENSOR_CTRL_INTERPACKET_DELAY:
         return vd1943_ctrl_get_interpacket_delay(ctx, (ll_img_sensor_vd1943_ctrl_interpacket_delay_t *)ctrl_data);
 
+    case LL_IMG_SENSOR_CTRL_CFA_BLENDER:
+        return vd1943_ctrl_get_cfa_blender(ctx, (ll_img_sensor_vd1943_ctrl_cfa_blender_t *)ctrl_data);
+
     default:
         return IMG_SENSOR_ERROR_UNSUPPORTED_CTRL;
     }
@@ -2133,6 +2147,9 @@ img_sensor_error_t vd1943_set_ctrl(img_sensor_ctx_t *ctx, ll_img_sensor_ctrl_t c
 
     case LL_IMG_SENSOR_CTRL_PIXEL_PATTERN:
         return vd1943_ctrl_set_pixel_pattern(ctx, (ll_img_sensor_vd1943_ctrl_pixel_pattern_t *)ctrl_data);
+
+    case LL_IMG_SENSOR_CTRL_CFA_BLENDER:
+        return vd1943_ctrl_set_cfa_blender(ctx, (ll_img_sensor_vd1943_ctrl_cfa_blender_t *)ctrl_data);
 
     default:
         return IMG_SENSOR_ERROR_UNSUPPORTED_CTRL;
@@ -2705,5 +2722,96 @@ static img_sensor_error_t vd1943_ctrl_set_pixel_pattern(img_sensor_ctx_t *ctx,
     if (ret != IMG_SENSOR_ERROR_NONE) {
         return ret;
     }
+    return ret;
+}
+
+static img_sensor_error_t vd1943_ctrl_get_cfa_blender(img_sensor_ctx_t *ctx,
+                                                      ll_img_sensor_vd1943_ctrl_cfa_blender_t *cfa_blender) {
+    img_sensor_error_t ret = IMG_SENSOR_ERROR_NONE;
+    uint8_t reg8_val;
+    uint16_t reg16_val;
+
+    if (!ctx || !cfa_blender) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    if (!(ctx->state & LL_IMG_SENSOR_STATE_READY)) {
+        return IMG_SENSOR_ERROR_INVALID_STATE; // Must be in ready state to get CFA blender settings
+    }
+    if (ctx->state & LL_IMG_SENSOR_STATE_STREAM) {
+        return IMG_SENSOR_ERROR_INVALID_STATE; // Cannot get CFA blender settings while streaming
+    }
+    if (cfa_blender->mode & ~VD1943_CFA_BLENDER_ALPHA_CTRL_MODE_MASK) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER; // Invalid mode
+    }
+
+    // Read the CFA blender settings from the camera hardware
+    ret = ctx->io.read(ctx, VD1943_REG_CFA_BLENDER_ALPHA_CTRL, &reg8_val, sizeof(reg8_val));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    cfa_blender->mode = reg8_val;
+
+    ret = ctx->io.read(ctx, VD1943_REG_CFA_BLENDER_ALPHA_R, (uint8_t *)&reg16_val, sizeof(reg16_val));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    cfa_blender->alpha_r = reg16_val;
+
+    ret = ctx->io.read(ctx, VD1943_REG_CFA_BLENDER_ALPHA_B, (uint8_t *)&reg16_val, sizeof(reg16_val));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    cfa_blender->alpha_b = reg16_val;
+
+    ret = ctx->io.read(ctx, VD1943_REG_CFA_BLENDER_ALPHA_GIB, (uint8_t *)&reg16_val, sizeof(reg16_val));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    cfa_blender->alpha_gib = reg16_val;
+
+    return ret;
+}
+
+static img_sensor_error_t vd1943_ctrl_set_cfa_blender(img_sensor_ctx_t *ctx,
+                                                      ll_img_sensor_vd1943_ctrl_cfa_blender_t *cfa_blender) {
+    img_sensor_error_t ret = IMG_SENSOR_ERROR_NONE;
+    uint8_t reg8_val;
+    uint16_t reg16_val;
+
+    if (!ctx || !cfa_blender) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    if (!(ctx->state & LL_IMG_SENSOR_STATE_READY)) {
+        return IMG_SENSOR_ERROR_INVALID_STATE; // Must be in ready state to set CFA blender settings
+    }
+    if (ctx->state & LL_IMG_SENSOR_STATE_STREAM) {
+        return IMG_SENSOR_ERROR_INVALID_STATE; // Cannot set CFA blender settings while streaming
+    }
+
+    // Write the CFA blender settings to the camera hardware
+    reg8_val = cfa_blender->mode & VD1943_CFA_BLENDER_ALPHA_CTRL_MODE_MASK;
+    ret = ctx->io.write(ctx, VD1943_REG_CFA_BLENDER_ALPHA_CTRL, &reg8_val, sizeof(reg8_val));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+
+    reg16_val = cfa_blender->alpha_r;
+    ret = ctx->io.write(ctx, VD1943_REG_CFA_BLENDER_ALPHA_R, (uint8_t *)&reg16_val, sizeof(reg16_val));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+
+    reg16_val = cfa_blender->alpha_b;
+    ret = ctx->io.write(ctx, VD1943_REG_CFA_BLENDER_ALPHA_B, (uint8_t *)&reg16_val, sizeof(reg16_val));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+
+    reg16_val = cfa_blender->alpha_gib;
+    ret = ctx->io.write(ctx, VD1943_REG_CFA_BLENDER_ALPHA_GIB, (uint8_t *)&reg16_val, sizeof(reg16_val));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+
     return ret;
 }

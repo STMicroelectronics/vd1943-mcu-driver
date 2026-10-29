@@ -90,6 +90,20 @@ typedef struct {
     img_sensor_pixel_pattern_t pixel_pattern;
 } ll_img_sensor_vd1943_ctrl_pixel_pattern_t;
 
+typedef enum {
+    LL_IMG_SENSOR_CFA_BLENDER_NORMAL = 0, /**< Normal mode for CFA blender */
+    LL_IMG_SENSOR_CFA_BLENDER_DAMPER = 1, /**< Damper mode for CFA blender */
+    LL_IMG_SENSOR_CFA_BLENDER_ZERO = 2,   /**< Zero mode for CFA blender */
+} ll_img_sensor_vd1943_cfa_blender_mode_t;
+
+typedef struct {
+    ll_img_sensor_vd1943_cfa_blender_mode_t mode; /**< CFA blender mode */
+    uint16_t alpha_r; /**< alpha red of the CFA blender effect */
+    uint16_t alpha_b; /**< alpha blue of the CFA blender effect */
+    uint16_t alpha_gib; /**< alpha green in blue of the CFA blender effect */
+} ll_img_sensor_vd1943_ctrl_cfa_blender_t;
+
+
 typedef uint16_t ll_img_sensor_vd1943_ctrl_interpacket_delay_t;
 /**
  * @brief Construct a VD1943 driver instance ("virtual-table wiring").
