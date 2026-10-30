@@ -42,6 +42,10 @@
 #define VD1943_REG_SYSTEM_FSM     (VD1943_REG_STATUS + UINT16_C(0x0044))
 #define VD1943_REG_WARNING_CODE   (VD1943_REG_STATUS + UINT16_C(0x0046))
 #define VD1943_REG_ERROR_CODE     (VD1943_REG_STATUS + UINT16_C(0x0048))
+#define VD1943_REG_GPIO_STATUS    (VD1943_REG_STATUS + UINT16_C(0x00B9))
+
+#define VD1943_GPIO_STATUS_MASK(gpio)       (UINT8_C(1) << (gpio))
+#define VD1943_GPIO_STATUS_STATE(reg, gpio) (((reg) & VD1943_GPIO_STATUS_MASK(gpio)) >> (gpio))
 
 // FSM states
 #define VD1943_SYSTEM_FSM_HW_STBY   UINT8_C(0x00)
@@ -95,8 +99,14 @@
 #define VD1943_REG_OIF_LANE_PHY_MAP         (VD1943_REG_STREAM_STATICS + UINT16_C(0x002E))
 #define VD1943_REG_OIF_LANE_PHY_SWAP        (VD1943_REG_STREAM_STATICS + UINT16_C(0x002F))
 #define VD1943_REG_OIF_INTERPACKET_DELAY    (VD1943_REG_STREAM_STATICS + UINT16_C(0x0030))
+#define VD1943_REG_VT_CTRL                  (VD1943_REG_STREAM_STATICS + UINT16_C(0x01BA))
 #define VD1943_REG_OIF_ISL_ENABLE           (VD1943_REG_STREAM_STATICS + UINT16_C(0x01BB))
 #define VD1943_REG_OIF_STATUS_LINE_CFG      (VD1943_REG_STREAM_STATICS + UINT16_C(0x01BC))
+#define VD1943_REG_VSYNC_START_DELAY        (VD1943_REG_STREAM_STATICS + UINT16_C(0x01BD))
+#define VD1943_REG_VSYNC_END_DELAY          (VD1943_REG_STREAM_STATICS + UINT16_C(0x01BE))
+#define VD1943_REG_STROBE_START_DELAY       (VD1943_REG_STREAM_STATICS + UINT16_C(0x01BF))
+#define VD1943_REG_STROBE_END_DELAY         (VD1943_REG_STREAM_STATICS + UINT16_C(0x01C0))
+#define VD1943_REG_PWM_CTRL                 (VD1943_REG_STREAM_STATICS + UINT16_C(0x01C4))
 #define VD1943_REG_OIF_DT_ISL               (VD1943_REG_STREAM_STATICS + UINT16_C(0x01F0))
 #define VD1943_REG_CONTEXT_SWITCH_SEQUENCES_VECTOR(i) \
     (VD1943_REG_STREAM_STATICS + (i) * UINT16_C(0x0004) + UINT16_C(0x01D0))
@@ -108,6 +118,34 @@
 #define VD1943_REG_CFA_BLENDER_ALPHA_GIB       (VD1943_REG_STREAM_STATICS + UINT16_C(0x1ee))
 
 #define VD1943_CFA_BLENDER_ALPHA_CTRL_MODE_MASK UINT8_C(0x3)
+#define VD1943_REG_GPIO_x_CTRL(x)               (VD1943_REG_STREAM_STATICS + UINT16_C(0x01C8) + (uint16_t)(x))
+
+// gpio
+#define VD1943_GPIO_MAX               UINT8_C(4u)
+#define VD1943_GPIO_MODE_MASK         UINT8_C(0xf)
+#define VD1943_GPIO_MODE_OFFSET       UINT8_C(0)
+#define VD1943_GPIO_MODE_STROBE       UINT8_C(0u)
+#define VD1943_GPIO_MODE_PWM_STROBE   UINT8_C(1u)
+#define VD1943_GPIO_MODE_PWM          UINT8_C(2u)
+#define VD1943_GPIO_MODE_GP_IN        UINT8_C(3u)
+#define VD1943_GPIO_MODE_GP_OUT       UINT8_C(4u)
+#define VD1943_GPIO_MODE_FSYNC_IN     UINT8_C(5u)
+#define VD1943_GPIO_MODE_FSYNC_OUT    UINT8_C(7u)
+#define VD1943_GPIO_VALUE_MASK        UINT8_C(0x10)
+#define VD1943_GPIO_VALUE_OFFSET      UINT8_C(4)
+#define VD1943_GPIO_VALUE_LOW         UINT8_C(0u)
+#define VD1943_GPIO_VALUE_HIGH        UINT8_C(1u)
+#define VD1943_GPIO_POLARITY_MASK     UINT8_C(0x20)
+#define VD1943_GPIO_POLARITY_OFFSET   UINT8_C(5)
+#define VD1943_GPIO_POLARITY_NORMAL   UINT8_C(0u)
+#define VD1943_GPIO_POLARITY_INVERTED UINT8_C(1u)
+#define VD1943_GPIO_ENABLE            UINT8_C(1)
+
+// PWM control register masks and offsets
+#define VD1943_PWM_CTRL_DUTY_CYCLE_MASK   UINT8_C(0x0f)
+#define VD1943_PWM_CTRL_DUTY_CYCLE_OFFSET UINT8_C(0)
+#define VD1943_PWM_CTRL_CLK_DIV_MASK      UINT32_C(0xffff0000)
+#define VD1943_PWM_CTRL_CLK_DIV_OFFSET    UINT8_C(16)
 
 // Register map - stream ctx static
 #define VD1943_REG_STREAM_CTX_STATICS(ctx)     UINT16_C(0x0B40 + (ctx) * UINT16_C(0x0048))
@@ -115,7 +153,7 @@
 #define VD1943_REG_VIRTUAL_CHANNEL(ctx)        (VD1943_REG_STREAM_CTX_STATICS(ctx) + UINT16_C(0x0004))
 #define VD1943_REG_FRAME_LENGTH(ctx)           (VD1943_REG_STREAM_CTX_STATICS(ctx) + UINT16_C(0x0006))
 #define VD1943_REG_ROI_SELECTION(ctx)          (VD1943_REG_STREAM_CTX_STATICS(ctx) + UINT16_C(0x0008))
-#define VD1943_REG_GPIO_CTRL(ctx)              (VD1943_REG_STREAM_CTX_STATICS(ctx) + UINT16_C(0x0009))
+#define VD1943_REG_GPIO_CTRL_ENABLE(ctx)       (VD1943_REG_STREAM_CTX_STATICS(ctx) + UINT16_C(0x0009))
 #define VD1943_REG_STAT_ROI_WIDTH_OFFSET(ctx)  (VD1943_REG_STREAM_CTX_STATICS(ctx) + UINT16_C(0x000E))
 #define VD1943_REG_STAT_ROI_HEIGHT_OFFSET(ctx) (VD1943_REG_STREAM_CTX_STATICS(ctx) + UINT16_C(0x0010))
 #define VD1943_REG_STAT_ROI_WIDTH(ctx)         (VD1943_REG_STREAM_CTX_STATICS(ctx) + UINT16_C(0x0012))
@@ -169,6 +207,11 @@
 // Digital gain [0.0, 31.99] coded as Fixed Point 5.8, register range [0x0000, 0x1FFF]
 #define VD1943_DIGITAL_GAIN_MIN 0x0000u
 #define VD1943_DIGITAL_GAIN_MAX 0x1FFFu
+
+// sync mode
+#define VD1943_SYNC_MODE_MASK   UINT8_C(3u)
+#define VD1943_SYNC_MODE_MASTER UINT8_C(0u)
+#define VD1943_SYNC_MODE_SLAVE  UINT8_C(1u)
 
 // Number of streams per context
 #define VD1943_CTX_ACTIVE     2u
@@ -625,6 +668,21 @@ static img_sensor_error_t vd1943_ctrl_set_shutter_mode(img_sensor_ctx_t *ctx,
                                                        ll_img_sensor_vd1943_ctrl_shutter_mode_t *shutter_mode);
 static img_sensor_error_t vd1943_ctrl_get_flip(img_sensor_ctx_t *ctx, ll_img_sensor_flip_mode_t *mode);
 static img_sensor_error_t vd1943_ctrl_set_flip(img_sensor_ctx_t *ctx, ll_img_sensor_flip_mode_t *mode);
+static img_sensor_error_t vd1943_ctrl_get_gpio(img_sensor_ctx_t *ctx, ll_img_sensor_ctrl_gpio_t *gpio);
+static img_sensor_error_t vd1943_ctrl_set_gpio(img_sensor_ctx_t *ctx, ll_img_sensor_ctrl_gpio_t *gpio);
+static img_sensor_error_t vd1943_ctrl_get_gpio_read(img_sensor_ctx_t *ctx, ll_img_sensor_vd1943_ctrl_gpio_read_t *data);
+static img_sensor_error_t vd1943_ctrl_get_gpio_vsync(img_sensor_ctx_t *ctx,
+                                                     ll_img_sensor_vd1943_ctrl_gpio_vsync_t *config);
+static img_sensor_error_t vd1943_ctrl_set_gpio_vsync(img_sensor_ctx_t *ctx,
+                                                     ll_img_sensor_vd1943_ctrl_gpio_vsync_t *config);
+static img_sensor_error_t vd1943_ctrl_get_gpio_pwm(img_sensor_ctx_t *ctx, ll_img_sensor_vd1943_ctrl_gpio_pwm_t *config);
+static img_sensor_error_t vd1943_ctrl_set_gpio_pwm(img_sensor_ctx_t *ctx, ll_img_sensor_vd1943_ctrl_gpio_pwm_t *config);
+static img_sensor_error_t vd1943_ctrl_get_gpio_strobe(img_sensor_ctx_t *ctx,
+                                                      ll_img_sensor_vd1943_ctrl_gpio_strobe_t *config);
+static img_sensor_error_t vd1943_ctrl_set_gpio_strobe(img_sensor_ctx_t *ctx,
+                                                      ll_img_sensor_vd1943_ctrl_gpio_strobe_t *config);
+static img_sensor_error_t vd1943_ctrl_get_sync_mode(img_sensor_ctx_t *ctx, ll_img_sensor_sync_mode_t *mode);
+static img_sensor_error_t vd1943_ctrl_set_sync_mode(img_sensor_ctx_t *ctx, ll_img_sensor_sync_mode_t mode);
 
 static img_sensor_error_t vd1943_ctrl_set_pixel_pattern(img_sensor_ctx_t *ctx,
                                                         ll_img_sensor_vd1943_ctrl_pixel_pattern_t *pixel_pattern);
@@ -2125,6 +2183,24 @@ img_sensor_error_t vd1943_get_ctrl(img_sensor_ctx_t *ctx, ll_img_sensor_ctrl_t c
     case LL_IMG_SENSOR_CTRL_CFA_BLENDER:
         return vd1943_ctrl_get_cfa_blender(ctx, (ll_img_sensor_vd1943_ctrl_cfa_blender_t *)ctrl_data);
 
+    case LL_IMG_SENSOR_CTRL_GPIO:
+        return vd1943_ctrl_get_gpio(ctx, (ll_img_sensor_ctrl_gpio_t *)ctrl_data);
+
+    case LL_IMG_SENSOR_CTRL_GPIO_READ:
+        return vd1943_ctrl_get_gpio_read(ctx, (ll_img_sensor_vd1943_ctrl_gpio_read_t *)ctrl_data);
+
+    case LL_IMG_SENSOR_CTRL_GPIO_VSYNC:
+        return vd1943_ctrl_get_gpio_vsync(ctx, (ll_img_sensor_vd1943_ctrl_gpio_vsync_t *)ctrl_data);
+
+    case LL_IMG_SENSOR_CTRL_GPIO_PWM:
+        return vd1943_ctrl_get_gpio_pwm(ctx, (ll_img_sensor_vd1943_ctrl_gpio_pwm_t *)ctrl_data);
+
+    case LL_IMG_SENSOR_CTRL_GPIO_STROBE:
+        return vd1943_ctrl_get_gpio_strobe(ctx, (ll_img_sensor_vd1943_ctrl_gpio_strobe_t *)ctrl_data);
+
+    case LL_IMG_SENSOR_CTRL_SYNC_MODE:
+        return vd1943_ctrl_get_sync_mode(ctx, (ll_img_sensor_sync_mode_t *)ctrl_data);
+
     default:
         return IMG_SENSOR_ERROR_UNSUPPORTED_CTRL;
     }
@@ -2150,6 +2226,21 @@ img_sensor_error_t vd1943_set_ctrl(img_sensor_ctx_t *ctx, ll_img_sensor_ctrl_t c
 
     case LL_IMG_SENSOR_CTRL_CFA_BLENDER:
         return vd1943_ctrl_set_cfa_blender(ctx, (ll_img_sensor_vd1943_ctrl_cfa_blender_t *)ctrl_data);
+
+    case LL_IMG_SENSOR_CTRL_GPIO:
+        return vd1943_ctrl_set_gpio(ctx, (ll_img_sensor_ctrl_gpio_t *)ctrl_data);
+
+    case LL_IMG_SENSOR_CTRL_GPIO_VSYNC:
+        return vd1943_ctrl_set_gpio_vsync(ctx, (ll_img_sensor_vd1943_ctrl_gpio_vsync_t *)ctrl_data);
+
+    case LL_IMG_SENSOR_CTRL_GPIO_PWM:
+        return vd1943_ctrl_set_gpio_pwm(ctx, (ll_img_sensor_vd1943_ctrl_gpio_pwm_t *)ctrl_data);
+
+    case LL_IMG_SENSOR_CTRL_GPIO_STROBE:
+        return vd1943_ctrl_set_gpio_strobe(ctx, (ll_img_sensor_vd1943_ctrl_gpio_strobe_t *)ctrl_data);
+
+    case LL_IMG_SENSOR_CTRL_SYNC_MODE:
+        return vd1943_ctrl_set_sync_mode(ctx, *(ll_img_sensor_sync_mode_t *)ctrl_data);
 
     default:
         return IMG_SENSOR_ERROR_UNSUPPORTED_CTRL;
@@ -2814,4 +2905,423 @@ static img_sensor_error_t vd1943_ctrl_set_cfa_blender(img_sensor_ctx_t *ctx,
     }
 
     return ret;
+}
+
+static img_sensor_error_t vd1943_ctrl_get_gpio(img_sensor_ctx_t *ctx, ll_img_sensor_ctrl_gpio_t *gpio) {
+    img_sensor_error_t ret;
+    uint8_t gpio_reg;
+
+    if (!ctx || !gpio) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    if (!(ctx->state & LL_IMG_SENSOR_STATE_READY)) {
+        return IMG_SENSOR_ERROR_INVALID_STATE;
+    }
+    ret = vd1943_is_valid_stream(ctx, gpio->stream);
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    if (gpio->stream.type != LL_IMG_SENSOR_STREAM_TYPE_IMG || gpio->index >= VD1943_GPIO_MAX) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+
+    ret = ctx->io.read(ctx, VD1943_REG_GPIO_x_CTRL(gpio->index), &gpio_reg, sizeof(gpio_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    switch ((gpio_reg & VD1943_GPIO_MODE_MASK) >> VD1943_GPIO_MODE_OFFSET) {
+    case VD1943_GPIO_MODE_STROBE:
+        gpio->mode = LL_IMG_SENSOR_GPIO_MODE_STROBE;
+        break;
+    case VD1943_GPIO_MODE_PWM_STROBE:
+        gpio->mode = LL_IMG_SENSOR_GPIO_MODE_PWM_STROBE;
+        break;
+    case VD1943_GPIO_MODE_PWM:
+        gpio->mode = LL_IMG_SENSOR_GPIO_MODE_PWM;
+        break;
+    case VD1943_GPIO_MODE_GP_IN:
+        gpio->mode = LL_IMG_SENSOR_GPIO_MODE_INPUT;
+        break;
+    case VD1943_GPIO_MODE_GP_OUT:
+        gpio->mode = LL_IMG_SENSOR_GPIO_MODE_OUTPUT;
+        break;
+    case VD1943_GPIO_MODE_FSYNC_IN:
+        gpio->mode = LL_IMG_SENSOR_GPIO_MODE_FSYNC_IN;
+        break;
+    case VD1943_GPIO_MODE_FSYNC_OUT:
+        gpio->mode = LL_IMG_SENSOR_GPIO_MODE_FSYNC_OUT;
+        break;
+    default:
+        return IMG_SENSOR_ERROR_UNSUPPORTED_MODE;
+    }
+    switch ((gpio_reg & VD1943_GPIO_VALUE_MASK) >> VD1943_GPIO_VALUE_OFFSET) {
+    case VD1943_GPIO_VALUE_LOW:
+        gpio->value = LL_IMG_SENSOR_GPIO_VALUE_LOW;
+        break;
+    case VD1943_GPIO_VALUE_HIGH:
+        gpio->value = LL_IMG_SENSOR_GPIO_VALUE_HIGH;
+        break;
+    default:
+        return IMG_SENSOR_ERROR_UNSUPPORTED_MODE;
+    }
+    switch ((gpio_reg & VD1943_GPIO_POLARITY_MASK) >> VD1943_GPIO_POLARITY_OFFSET) {
+    case VD1943_GPIO_POLARITY_NORMAL:
+        gpio->polarity = LL_IMG_SENSOR_GPIO_POLARITY_NORMAL;
+        break;
+    case VD1943_GPIO_POLARITY_INVERTED:
+        gpio->polarity = LL_IMG_SENSOR_GPIO_POLARITY_INVERTED;
+        break;
+    default:
+        return IMG_SENSOR_ERROR_UNSUPPORTED_MODE;
+    }
+
+    ret = ctx->io.read(ctx, VD1943_REG_GPIO_CTRL_ENABLE(gpio->stream.id), &gpio_reg, sizeof(gpio_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    gpio->enable = (gpio_reg >> gpio->index) & VD1943_GPIO_ENABLE;
+
+    return IMG_SENSOR_ERROR_NONE;
+}
+
+static img_sensor_error_t vd1943_ctrl_get_gpio_read(img_sensor_ctx_t *ctx,
+                                                    ll_img_sensor_vd1943_ctrl_gpio_read_t *data) {
+    img_sensor_error_t ret;
+    uint8_t gpio_reg;
+
+    if (!ctx || !data) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    if (!(ctx->state & LL_IMG_SENSOR_STATE_READY)) {
+        return IMG_SENSOR_ERROR_INVALID_STATE;
+    }
+    if (!(ctx->state & LL_IMG_SENSOR_STATE_STREAM)) {
+        return IMG_SENSOR_ERROR_INVALID_STATE;
+    }
+    if (data->index >= VD1943_GPIO_MAX) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+
+    ret = ctx->io.read(ctx, VD1943_REG_GPIO_STATUS, &gpio_reg, sizeof(gpio_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    data->value = (uint8_t)VD1943_GPIO_STATUS_STATE(gpio_reg, data->index);
+    return IMG_SENSOR_ERROR_NONE;
+}
+
+static img_sensor_error_t vd1943_ctrl_set_gpio(img_sensor_ctx_t *ctx, ll_img_sensor_ctrl_gpio_t *gpio) {
+    img_sensor_error_t ret;
+    uint8_t gpio_reg;
+    uint8_t mode;
+    uint8_t value;
+    uint8_t polarity;
+
+    if (!ctx || !gpio) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    if (!(ctx->state & LL_IMG_SENSOR_STATE_READY) || (ctx->state & LL_IMG_SENSOR_STATE_STREAM)) {
+        return IMG_SENSOR_ERROR_INVALID_STATE;
+    }
+    ret = vd1943_is_valid_stream(ctx, gpio->stream);
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    if (gpio->stream.type != LL_IMG_SENSOR_STREAM_TYPE_IMG || gpio->index >= VD1943_GPIO_MAX) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    switch (gpio->mode) {
+    case LL_IMG_SENSOR_GPIO_MODE_STROBE:
+        mode = VD1943_GPIO_MODE_STROBE;
+        break;
+    case LL_IMG_SENSOR_GPIO_MODE_PWM_STROBE:
+        mode = VD1943_GPIO_MODE_PWM_STROBE;
+        break;
+    case LL_IMG_SENSOR_GPIO_MODE_PWM:
+        mode = VD1943_GPIO_MODE_PWM;
+        break;
+    case LL_IMG_SENSOR_GPIO_MODE_INPUT:
+        mode = VD1943_GPIO_MODE_GP_IN;
+        break;
+    case LL_IMG_SENSOR_GPIO_MODE_OUTPUT:
+        mode = VD1943_GPIO_MODE_GP_OUT;
+        break;
+    case LL_IMG_SENSOR_GPIO_MODE_FSYNC_IN:
+        mode = VD1943_GPIO_MODE_FSYNC_IN;
+        break;
+    case LL_IMG_SENSOR_GPIO_MODE_FSYNC_OUT:
+        mode = VD1943_GPIO_MODE_FSYNC_OUT;
+        break;
+    default:
+        return IMG_SENSOR_ERROR_UNSUPPORTED_MODE;
+    }
+    switch (gpio->value) {
+    case LL_IMG_SENSOR_GPIO_VALUE_LOW:
+        value = VD1943_GPIO_VALUE_LOW;
+        break;
+    case LL_IMG_SENSOR_GPIO_VALUE_HIGH:
+        value = VD1943_GPIO_VALUE_HIGH;
+        break;
+    default:
+        return IMG_SENSOR_ERROR_UNSUPPORTED_MODE;
+    }
+    switch (gpio->polarity) {
+    case LL_IMG_SENSOR_GPIO_POLARITY_NORMAL:
+        polarity = VD1943_GPIO_POLARITY_NORMAL;
+        break;
+    case LL_IMG_SENSOR_GPIO_POLARITY_INVERTED:
+        polarity = VD1943_GPIO_POLARITY_INVERTED;
+        break;
+    default:
+        return IMG_SENSOR_ERROR_UNSUPPORTED_MODE;
+    }
+
+    ret = ctx->io.read(ctx, VD1943_REG_GPIO_x_CTRL(gpio->index), &gpio_reg, sizeof(gpio_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    gpio_reg &= (uint8_t)~(VD1943_GPIO_MODE_MASK | VD1943_GPIO_VALUE_MASK | VD1943_GPIO_POLARITY_MASK);
+    gpio_reg |= (uint8_t)((mode << VD1943_GPIO_MODE_OFFSET) | (value << VD1943_GPIO_VALUE_OFFSET) |
+                          (polarity << VD1943_GPIO_POLARITY_OFFSET));
+    ret = ctx->io.write(ctx, VD1943_REG_GPIO_x_CTRL(gpio->index), &gpio_reg, sizeof(gpio_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+
+    ret = ctx->io.read(ctx, VD1943_REG_GPIO_CTRL_ENABLE(gpio->stream.id), &gpio_reg, sizeof(gpio_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    if (gpio->enable) {
+        gpio_reg |= (uint8_t)(VD1943_GPIO_ENABLE << gpio->index);
+    } else {
+        gpio_reg &= (uint8_t)~(VD1943_GPIO_ENABLE << gpio->index);
+    }
+    return ctx->io.write(ctx, VD1943_REG_GPIO_CTRL_ENABLE(gpio->stream.id), &gpio_reg, sizeof(gpio_reg));
+}
+
+static img_sensor_error_t vd1943_ctrl_get_sync_mode(img_sensor_ctx_t *ctx, ll_img_sensor_sync_mode_t *mode) {
+    img_sensor_error_t ret;
+    uint8_t sync_reg;
+
+    if (!ctx || !mode) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    if (!(ctx->state & LL_IMG_SENSOR_STATE_READY) || (ctx->state & LL_IMG_SENSOR_STATE_STREAM)) {
+        return IMG_SENSOR_ERROR_INVALID_STATE;
+    }
+
+    ret = ctx->io.read(ctx, VD1943_REG_VT_CTRL, &sync_reg, sizeof(sync_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    switch (sync_reg & VD1943_SYNC_MODE_MASK) {
+    case VD1943_SYNC_MODE_MASTER:
+        *mode = LL_IMG_SENSOR_SYNC_MODE_MASTER;
+        break;
+    case VD1943_SYNC_MODE_SLAVE:
+        *mode = LL_IMG_SENSOR_SYNC_MODE_GPIO;
+        break;
+    default:
+        return IMG_SENSOR_ERROR_UNSUPPORTED_MODE;
+    }
+    return IMG_SENSOR_ERROR_NONE;
+}
+
+static img_sensor_error_t vd1943_ctrl_set_sync_mode(img_sensor_ctx_t *ctx, ll_img_sensor_sync_mode_t mode) {
+    img_sensor_error_t ret;
+    uint8_t sync_reg;
+    uint8_t sync_mode;
+
+    if (!ctx) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    if (!(ctx->state & LL_IMG_SENSOR_STATE_READY) || (ctx->state & LL_IMG_SENSOR_STATE_STREAM)) {
+        return IMG_SENSOR_ERROR_INVALID_STATE;
+    }
+    switch (mode) {
+    case LL_IMG_SENSOR_SYNC_MODE_MASTER:
+        sync_mode = VD1943_SYNC_MODE_MASTER;
+        break;
+    case LL_IMG_SENSOR_SYNC_MODE_GPIO:
+        sync_mode = VD1943_SYNC_MODE_SLAVE;
+        break;
+    default:
+        return IMG_SENSOR_ERROR_UNSUPPORTED_MODE;
+    }
+
+    ret = ctx->io.read(ctx, VD1943_REG_VT_CTRL, &sync_reg, sizeof(sync_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    sync_reg &= (uint8_t)~VD1943_SYNC_MODE_MASK;
+    sync_reg |= sync_mode;
+    return ctx->io.write(ctx, VD1943_REG_VT_CTRL, &sync_reg, sizeof(sync_reg));
+}
+
+static img_sensor_error_t vd1943_ctrl_get_gpio_vsync(img_sensor_ctx_t *ctx,
+                                                     ll_img_sensor_vd1943_ctrl_gpio_vsync_t *config) {
+    img_sensor_error_t ret;
+    int8_t delay_reg;
+
+    if (!ctx || !config) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    if (!(ctx->state & LL_IMG_SENSOR_STATE_READY) || (ctx->state & LL_IMG_SENSOR_STATE_STREAM)) {
+        return IMG_SENSOR_ERROR_INVALID_STATE;
+    }
+    ret = vd1943_is_valid_stream(ctx, config->stream_id);
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+
+    ret = ctx->io.read(ctx, VD1943_REG_VSYNC_START_DELAY, (uint8_t *)&delay_reg, sizeof(delay_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    config->start_delay = delay_reg;
+
+    ret = ctx->io.read(ctx, VD1943_REG_VSYNC_END_DELAY, (uint8_t *)&delay_reg, sizeof(delay_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    config->end_delay = delay_reg;
+
+    return IMG_SENSOR_ERROR_NONE;
+}
+
+static img_sensor_error_t vd1943_ctrl_set_gpio_vsync(img_sensor_ctx_t *ctx,
+                                                     ll_img_sensor_vd1943_ctrl_gpio_vsync_t *config) {
+    img_sensor_error_t ret;
+    uint8_t delay_reg;
+
+    if (!ctx || !config) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    if (!(ctx->state & LL_IMG_SENSOR_STATE_READY) || (ctx->state & LL_IMG_SENSOR_STATE_STREAM)) {
+        return IMG_SENSOR_ERROR_INVALID_STATE;
+    }
+    ret = vd1943_is_valid_stream(ctx, config->stream_id);
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+
+    delay_reg = (uint8_t)config->start_delay;
+    ret = ctx->io.write(ctx, VD1943_REG_VSYNC_START_DELAY, &delay_reg, sizeof(delay_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    delay_reg = (uint8_t)config->end_delay;
+    return ctx->io.write(ctx, VD1943_REG_VSYNC_END_DELAY, &delay_reg, sizeof(delay_reg));
+}
+
+static img_sensor_error_t vd1943_ctrl_get_gpio_pwm(img_sensor_ctx_t *ctx,
+                                                   ll_img_sensor_vd1943_ctrl_gpio_pwm_t *config) {
+    img_sensor_error_t ret;
+    uint32_t pwm_reg;
+
+    if (!ctx || !config) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    if (!(ctx->state & LL_IMG_SENSOR_STATE_READY) || (ctx->state & LL_IMG_SENSOR_STATE_STREAM)) {
+        return IMG_SENSOR_ERROR_INVALID_STATE;
+    }
+    ret = vd1943_is_valid_stream(ctx, config->stream_id);
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+
+    ret = ctx->io.read(ctx, VD1943_REG_PWM_CTRL, (uint8_t *)&pwm_reg, sizeof(pwm_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    config->duty_cycle = (uint8_t)((pwm_reg & VD1943_PWM_CTRL_DUTY_CYCLE_MASK) >> VD1943_PWM_CTRL_DUTY_CYCLE_OFFSET);
+    config->clk_divisor = (pwm_reg & VD1943_PWM_CTRL_CLK_DIV_MASK) >> VD1943_PWM_CTRL_CLK_DIV_OFFSET;
+    return IMG_SENSOR_ERROR_NONE;
+}
+
+static img_sensor_error_t vd1943_ctrl_set_gpio_pwm(img_sensor_ctx_t *ctx,
+                                                   ll_img_sensor_vd1943_ctrl_gpio_pwm_t *config) {
+    img_sensor_error_t ret;
+    uint32_t pwm_reg;
+
+    if (!ctx || !config) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    if (!(ctx->state & LL_IMG_SENSOR_STATE_READY) || (ctx->state & LL_IMG_SENSOR_STATE_STREAM)) {
+        return IMG_SENSOR_ERROR_INVALID_STATE;
+    }
+    ret = vd1943_is_valid_stream(ctx, config->stream_id);
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    if (config->duty_cycle == 0 || config->duty_cycle > VD1943_PWM_CTRL_DUTY_CYCLE_MASK ||
+        config->clk_divisor > (VD1943_PWM_CTRL_CLK_DIV_MASK >> VD1943_PWM_CTRL_CLK_DIV_OFFSET)) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+
+    ret = ctx->io.read(ctx, VD1943_REG_PWM_CTRL, (uint8_t *)&pwm_reg, sizeof(pwm_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    pwm_reg &= ~(VD1943_PWM_CTRL_DUTY_CYCLE_MASK | VD1943_PWM_CTRL_CLK_DIV_MASK);
+    pwm_reg |= ((uint32_t)config->duty_cycle << VD1943_PWM_CTRL_DUTY_CYCLE_OFFSET) |
+               (config->clk_divisor << VD1943_PWM_CTRL_CLK_DIV_OFFSET);
+    return ctx->io.write(ctx, VD1943_REG_PWM_CTRL, (uint8_t *)&pwm_reg, sizeof(pwm_reg));
+}
+
+static img_sensor_error_t vd1943_ctrl_get_gpio_strobe(img_sensor_ctx_t *ctx,
+                                                      ll_img_sensor_vd1943_ctrl_gpio_strobe_t *config) {
+    img_sensor_error_t ret;
+    int8_t delay_reg;
+
+    if (!ctx || !config) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    if (!(ctx->state & LL_IMG_SENSOR_STATE_READY) || (ctx->state & LL_IMG_SENSOR_STATE_STREAM)) {
+        return IMG_SENSOR_ERROR_INVALID_STATE;
+    }
+    ret = vd1943_is_valid_stream(ctx, config->stream_id);
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+
+    ret = ctx->io.read(ctx, VD1943_REG_STROBE_START_DELAY, (uint8_t *)&delay_reg, sizeof(delay_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    config->start_delay = delay_reg;
+
+    ret = ctx->io.read(ctx, VD1943_REG_STROBE_END_DELAY, (uint8_t *)&delay_reg, sizeof(delay_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    config->end_delay = delay_reg;
+
+    return IMG_SENSOR_ERROR_NONE;
+}
+
+static img_sensor_error_t vd1943_ctrl_set_gpio_strobe(img_sensor_ctx_t *ctx,
+                                                      ll_img_sensor_vd1943_ctrl_gpio_strobe_t *config) {
+    img_sensor_error_t ret;
+    uint8_t delay_reg;
+
+    if (!ctx || !config) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+    }
+    if (!(ctx->state & LL_IMG_SENSOR_STATE_READY) || (ctx->state & LL_IMG_SENSOR_STATE_STREAM)) {
+        return IMG_SENSOR_ERROR_INVALID_STATE;
+    }
+    ret = vd1943_is_valid_stream(ctx, config->stream_id);
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+
+    delay_reg = (uint8_t)config->start_delay;
+    ret = ctx->io.write(ctx, VD1943_REG_STROBE_START_DELAY, &delay_reg, sizeof(delay_reg));
+    if (ret != IMG_SENSOR_ERROR_NONE) {
+        return ret;
+    }
+    delay_reg = (uint8_t)config->end_delay;
+    return ctx->io.write(ctx, VD1943_REG_STROBE_END_DELAY, &delay_reg, sizeof(delay_reg));
 }

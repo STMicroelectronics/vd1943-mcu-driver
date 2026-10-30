@@ -104,6 +104,31 @@ typedef struct {
 } ll_img_sensor_vd1943_ctrl_cfa_blender_t;
 
 
+
+typedef struct {
+    ll_img_sensor_stream_id_t stream_id; /**< Stream ID associated with this GPIO */
+    int8_t start_delay; /**< Start delay after VSYNC */
+    int8_t end_delay;   /**< End delay after VSYNC */
+} ll_img_sensor_vd1943_ctrl_gpio_vsync_t;
+
+typedef struct {
+    ll_img_sensor_stream_id_t stream_id; /**< Stream ID associated with this GPIO */
+    int8_t start_delay; /**< Start delay after strobe signal */
+    int8_t end_delay;   /**< End delay after strobe signal */
+} ll_img_sensor_vd1943_ctrl_gpio_strobe_t;
+
+typedef struct {
+    ll_img_sensor_stream_id_t stream_id; /**< Stream ID associated with this GPIO */
+    uint8_t duty_cycle; /**< PWM duty cycle (1-15) */
+    uint32_t clk_divisor; /**< Clock divisor for PWM signal */
+} ll_img_sensor_vd1943_ctrl_gpio_pwm_t;
+
+typedef struct {
+    uint8_t index; /**< GPIO identifier */
+    uint8_t value; /**< GPIO read value (low/high) */
+} ll_img_sensor_vd1943_ctrl_gpio_read_t;
+
+
 typedef uint16_t ll_img_sensor_vd1943_ctrl_interpacket_delay_t;
 /**
  * @brief Construct a VD1943 driver instance ("virtual-table wiring").
