@@ -3050,6 +3050,9 @@ static img_sensor_error_t vd1943_ctrl_set_gpio(img_sensor_ctx_t *ctx, ll_img_sen
         mode = VD1943_GPIO_MODE_FSYNC_IN;
         break;
     case LL_IMG_SENSOR_GPIO_MODE_FSYNC_OUT:
+        if (gpio->index != 0 && gpio->enable) {
+            return IMG_SENSOR_ERROR_INVALID_PARAMETER;
+        }
         mode = VD1943_GPIO_MODE_FSYNC_OUT;
         break;
     default:
@@ -3132,6 +3135,9 @@ static img_sensor_error_t vd1943_ctrl_set_sync_mode(img_sensor_ctx_t *ctx, ll_im
     img_sensor_error_t ret;
     uint8_t sync_reg;
     uint8_t sync_mode;
+    uint8_t gpio_reg;
+    uint8_t fsync_in_count;
+    uint8_t i;
 
     if (!ctx) {
         return IMG_SENSOR_ERROR_INVALID_PARAMETER;
@@ -3148,6 +3154,23 @@ static img_sensor_error_t vd1943_ctrl_set_sync_mode(img_sensor_ctx_t *ctx, ll_im
         break;
     default:
         return IMG_SENSOR_ERROR_UNSUPPORTED_MODE;
+    }
+
+    // HW_FOLLOWER requires one and only one GPIO in FSYNC_IN mode
+    if (sync_mode == VD1943_SYNC_MODE_SLAVE) {
+        fsync_in_count = 0;
+        for (i = 0; i < VD1943_GPIO_MAX; i++) {
+            ret = ctx->io.read(ctx, VD1943_REG_GPIO_x_CTRL(i), &gpio_reg, sizeof(gpio_reg));
+            if (ret != IMG_SENSOR_ERROR_NONE) {
+                return ret;
+            }
+            if (((gpio_reg & VD1943_GPIO_MODE_MASK) >> VD1943_GPIO_MODE_OFFSET) == VD1943_GPIO_MODE_FSYNC_IN) {
+                fsync_in_count++;
+            }
+        }
+        if (fsync_in_count != 1) {
+            return IMG_SENSOR_ERROR_INVALID_STATE;
+        }
     }
 
     ret = ctx->io.read(ctx, VD1943_REG_VT_CTRL, &sync_reg, sizeof(sync_reg));
@@ -3255,7 +3278,7 @@ static img_sensor_error_t vd1943_ctrl_set_gpio_pwm(img_sensor_ctx_t *ctx,
     if (ret != IMG_SENSOR_ERROR_NONE) {
         return ret;
     }
-    if (config->duty_cycle == 0 || config->duty_cycle > VD1943_PWM_CTRL_DUTY_CYCLE_MASK ||
+    if (config->duty_cycle > VD1943_PWM_CTRL_DUTY_CYCLE_MASK ||
         config->clk_divisor > (VD1943_PWM_CTRL_CLK_DIV_MASK >> VD1943_PWM_CTRL_CLK_DIV_OFFSET)) {
         return IMG_SENSOR_ERROR_INVALID_PARAMETER;
     }
@@ -3315,6 +3338,9 @@ static img_sensor_error_t vd1943_ctrl_set_gpio_strobe(img_sensor_ctx_t *ctx,
     ret = vd1943_is_valid_stream(ctx, config->stream_id);
     if (ret != IMG_SENSOR_ERROR_NONE) {
         return ret;
+    }
+    if (config->end_delay > 0) {
+        return IMG_SENSOR_ERROR_INVALID_PARAMETER;
     }
 
     delay_reg = (uint8_t)config->start_delay;
