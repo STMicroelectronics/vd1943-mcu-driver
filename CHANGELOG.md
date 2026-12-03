@@ -1,6 +1,22 @@
 # Changelog
 
 
+## [2.1.0] - 2026-12-03
+
+### Added
+- CFA blender control: normal, damper or zero mode, with red, blue and
+  green-in-blue alpha coefficients.
+- GPIO controls: pin control, VSYNC, PWM and strobe outputs, pin read-back and
+  sync mode. The follower sync mode requires exactly one GPIO in FSYNC input
+  mode.
+
+### Changed
+- Requires [mcu-img-sensor](https://github.com/STMicroelectronics/mcu-img-sensor) 1.2.0 or later.
+
+### Fixed
+- Bayer pixel pattern reported for the flip + mirror orientation (GBRG).
+
+
 ## [2.0.0] - 2026-06-15
 
 First implementation of the VD1943 driver compatible with the
